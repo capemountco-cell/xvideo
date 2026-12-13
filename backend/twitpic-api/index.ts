@@ -32,7 +32,7 @@
 // capped at the admin-set daily TwitterAPI.io credit cap. The TwitterAPI.io and Stripe keys
 // (TWITTERAPI_IO_KEY, STRIPE_SECRET_KEY) stay in this function's secrets and never reach a device.
 // Sensitive videos are checked for 18+ adult content by OpenAI's free moderation model, judged on
-// the poster (the caption only supports it), once each (OPENAI_API_KEY, a project secret); the answer
+// the poster (the caption only supports it), once each (XVIDEO_OPENAI_API_KEY, this app's own key); the answer
 // is stored in twitpic_videos.adult.
 import {
   DEFAULT_LIMITS,
@@ -1080,7 +1080,7 @@ const checkingAdult = new Set<string>();
 /** After the key is refused or rate-limited, checks wait this long (instead of retrying in a storm). */
 let adultPausedUntil = 0;
 
-const adultKey = () => Deno.env.get("OPENAI_API_KEY") ?? "";
+const adultKey = () => Deno.env.get("XVIDEO_OPENAI_API_KEY") ?? "";
 const adultReady = () => !!adultKey() && Date.now() >= adultPausedUntil;
 
 type AdultRow = {
@@ -3782,6 +3782,7 @@ Deno.serve(async (req) => {
         return json({
           ok: true,
           key: !!API_KEY,
+          moderation: !!adultKey(),
           payments: !!STRIPE_KEY,
           creditsToday: await creditsToday(),
           creditCap: (await getLimits()).dailyCreditCap,
