@@ -6,7 +6,7 @@ Runs on the **fillsign** Supabase project (not Lovable Cloud).
   - `?action=feed&range=live|24h|3d|7d&sort=trending|likes|views|latest&limit&offset&safe`
   - `?action=search&q=…` (cached 20 min per query, 80 live searches per IP per day)
   - `?action=video&id=…`, `?action=health`
-  - Secrets: `TWITTERAPI_IO_KEY`, `STRIPE_SECRET_KEY`, and `TWITPIC_OPENAI_API_KEY` (this app's own OpenAI key for
+  - Secrets: `TWITTERAPI_IO_KEY`, `STRIPE_SECRET_KEY`, and `XVIDEO_OPENAI_API_KEY` (this app's own OpenAI key for
     moderation; the shared `OPENAI_API_KEY` is not read). `?action=health` reports each as a boolean.
 - `sql/twitpic.sql` — tables it uses (`twitpic_videos`, `twitpic_fetches`, `twitpic_usage`).
 
