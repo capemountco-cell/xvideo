@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { AppShell } from "@/components/twitpic/AppShell";
 import { Explore } from "@/components/twitpic/SeoPage";
 import { canonical, fetchTrendsIndex, trendDate, type TrendSummary } from "@/lib/twitpic/seo";
@@ -13,6 +14,7 @@ export const Route = createFileRoute("/trends/")({
     try {
       return await fetchTrendsIndex();
     } catch {
+      markUpstreamDown();
       return { today: [] as TrendSummary[], past: [] as TrendSummary[] };
     }
   },

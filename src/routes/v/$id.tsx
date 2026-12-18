@@ -5,7 +5,8 @@ import { AppShell } from "@/components/twitpic/AppShell";
 import { AuthorRow, Stats } from "@/components/twitpic/PlayerDialog";
 import { StatusMessage, pillButton } from "@/components/twitpic/StatusMessage";
 import { VideoActions } from "@/components/twitpic/VideoActions";
-import { fetchVideo, recordView } from "@/lib/twitpic/api";
+import { ApiError, fetchVideo, recordView } from "@/lib/twitpic/api";
+import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { API_BASE } from "@/lib/twitpic/config";
 import { useWatchedHistory } from "@/lib/twitpic/watched";
 import { canWatch, startPlayback, useSettings } from "@/lib/twitpic/settings";
@@ -45,12 +46,21 @@ export const Route = createFileRoute("/v/$id")({
   // On the server only: link previews (Messages, X, WhatsApp…) read this page's tags, so each
   // shared link shows its own video's poster. In the browser the page loads the video itself.
   loader: async ({ params }) => {
-    if (typeof window !== "undefined") return { video: null };
-    try {
-      return { video: await fetchVideo(params.id, AbortSignal.timeout(4000)) };
-    } catch {
-      return { video: null };
+    if (typeof window !== "undefined") return { video: null, down: false };
+    // A slow or cold API must not turn the page into a "noindex" one for search engines: try
+    // twice, and if it still fails answer 503 (try later) rather than a page without the video.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return { video: await fetchVideo(params.id, AbortSignal.timeout(6000)), down: false };
+      } catch (e) {
+        // The video is really gone (or never existed): the noindex page below is right.
+        if (e instanceof ApiError && (e.status === 404 || e.status === 400)) {
+          return { video: null, down: false };
+        }
+      }
     }
+    markUpstreamDown();
+    return { video: null, down: true };
   },
   head: ({ loaderData, params }) => {
     const v = loaderData?.video;
@@ -74,7 +84,8 @@ export const Route = createFileRoute("/v/$id")({
           { name: "twitter:title", content: "Video — xvideo" },
           { name: "twitter:description", content: GENERIC },
           { property: "og:url", content: `${SITE}/v/${params.id}` },
-          { name: "robots", content: "noindex, follow" },
+          // Only a video that is really gone is noindex; an API outage is a 503 (see the loader).
+          ...(loaderData?.down ? [] : [{ name: "robots", content: "noindex, follow" }]),
         ],
       };
     }

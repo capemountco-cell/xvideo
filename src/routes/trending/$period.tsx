@@ -1,4 +1,5 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { SeoPage } from "@/components/twitpic/SeoPage";
 import {
   SITE,
@@ -19,7 +20,8 @@ export const Route = createFileRoute("/trending/$period")({
     try {
       videos = await fetchTrending(params.period);
     } catch {
-      // The page still renders, with its links, when the ranking can't be read.
+      // The page still renders, with its links, when the ranking can't be read (a 503 for bots).
+      markUpstreamDown();
     }
     return { period: params.period, videos };
   },

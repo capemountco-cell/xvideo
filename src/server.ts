@@ -2,6 +2,7 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import { UPSTREAM_DOWN_HEADER } from "./lib/twitpic/upstream";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -44,6 +45,20 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+// A page rendered without its data (the API failed) is a 503 with Retry-After: search engines
+// retry it later rather than index, or "noindex", a half-empty page. People still see the page,
+// which loads its data again in the browser.
+function retryLaterIfUpstreamDown(response: Response): Response {
+  if (!response.headers.has(UPSTREAM_DOWN_HEADER)) return response;
+  const headers = new Headers(response.headers);
+  headers.delete(UPSTREAM_DOWN_HEADER);
+  if (response.status !== 200)
+    return new Response(response.body, { status: response.status, headers });
+  headers.set("retry-after", "300");
+  headers.set("cache-control", "no-store");
+  return new Response(response.body, { status: 503, statusText: "Service Unavailable", headers });
+}
+
 // Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
 // CompressionStream) or set content-encoding here or in a server route: the body gets encoded
 // twice and renders garbled.
@@ -52,7 +67,7 @@ export default {
     try {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      return retryLaterIfUpstreamDown(await normalizeCatastrophicSsrResponse(response));
     } catch (error) {
       console.error(error);
       return new Response(renderErrorPage(), {

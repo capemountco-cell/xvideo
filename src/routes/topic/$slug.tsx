@@ -1,4 +1,5 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { SeoPage } from "@/components/twitpic/SeoPage";
 import {
   canonical,
@@ -19,7 +20,8 @@ export const Route = createFileRoute("/topic/$slug")({
     try {
       videos = await fetchTopicVideos(topic.slug);
     } catch {
-      // Renders with its links even when the list can't be read.
+      // Renders with its links even when the list can't be read, as a 503 for search engines.
+      markUpstreamDown();
     }
     return { slug: topic.slug, videos };
   },

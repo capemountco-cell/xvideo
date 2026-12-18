@@ -1,4 +1,5 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { SeoPage } from "@/components/twitpic/SeoPage";
 import { canonical, fetchTrend, itemList, jsonLd, trendDate } from "@/lib/twitpic/seo";
 
@@ -12,6 +13,7 @@ export const Route = createFileRoute("/trends/$slug")({
     try {
       data = await fetchTrend(params.slug);
     } catch {
+      markUpstreamDown();
       return { trend: null, videos: [] };
     }
     if (!data) throw notFound();

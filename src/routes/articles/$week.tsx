@@ -1,4 +1,5 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { AppShell } from "@/components/twitpic/AppShell";
 import { Explore } from "@/components/twitpic/SeoPage";
 import { weekIntro, weekLabel, whyItBlewUp } from "@/lib/twitpic/article";
@@ -27,7 +28,8 @@ export const Route = createFileRoute("/articles/$week")({
     try {
       article = await fetchWeek(start);
     } catch {
-      // Rendered as "loading" below.
+      // Rendered as "loading" below, as a 503 for search engines.
+      markUpstreamDown();
     }
     return { start, article, live: start === weekStart(new Date()) };
   },
