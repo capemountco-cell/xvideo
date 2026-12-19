@@ -10,6 +10,11 @@ import {
   kindAffinity,
   rankForYou,
   relatedCount,
+  segmentAffinity,
+  segmentOf,
+  segmentWhere,
+  engagementOf,
+  tasteScale,
   spacedOutAuthors,
   spreadStories,
   tasteDeltas,
@@ -364,5 +369,149 @@ describe("kind affinity", () => {
     ).toEqual(["3", "4"]);
     // The other kind still fills the page when nothing else is left, instead of repeats.
     expect(out).toHaveLength(4);
+  });
+});
+
+describe("segments (kind × who is shown)", () => {
+  // A real viewer's 30 days: [shown, likes, full watches, half watches] per segment.
+  const history: Record<string, [number, number, number, number]> = {
+    "general|mixed": [904, 4, 18, 132],
+    "general|none": [802, 23, 25, 139],
+    "adult|female": [582, 156, 50, 269],
+    "general|female": [523, 43, 27, 154],
+    "general|male": [489, 0, 5, 54],
+    "suggestive|female": [260, 100, 40, 127],
+    "adult|mixed": [148, 39, 12, 70],
+    "sensitive|female": [103, 26, 17, 39],
+  };
+  const stats = new Map(
+    Object.entries(history).map(([seg, [shown, likes, full, half]]) => [
+      seg,
+      { shown, engaged: likes + full * 0.4 + half * 0.15 },
+    ]),
+  );
+  const boost = segmentAffinity(stats);
+
+  it("puts what the viewer likes far ahead of what they skip", () => {
+    const b = (s: string) => boost.get(s) ?? 1;
+    expect(b("suggestive|female")).toBeGreaterThan(5);
+    expect(b("adult|female")).toBeGreaterThan(2);
+    expect(b("general|male")).toBeLessThan(0.1);
+    expect(b("suggestive|female") / b("general|male")).toBeGreaterThan(100);
+    // Never seen in that kind: it takes how the viewer treats those people overall.
+    expect(boost.has("suggestive|male")).toBe(false);
+    expect(boost.get("*|male")).toBeLessThan(0.1);
+    expect(boost.get("*|female")).toBeGreaterThan(1);
+  });
+
+  it("stays neutral with too little history", () => {
+    expect(segmentAffinity(new Map([["general|male", { shown: 10, engaged: 0 }]])).size).toBe(0);
+  });
+
+  it("fills the page with the favourite segment and leaves out the skipped one", () => {
+    const woman = (id: string) => ({
+      ...vid(id, "w" + id, "selfie " + id, 300),
+      sensitive: false,
+      suggestive: true,
+      people: "female" as const,
+    });
+    const man = (id: string) => ({
+      ...vid(id, "m" + id, "dance " + id, 90000),
+      sensitive: false,
+      people: "male" as const,
+    });
+    const scenery = (id: string) => ({
+      ...vid(id, "n" + id, "view " + id, 5000),
+      sensitive: false,
+      people: "none" as const,
+    });
+    const vids = [
+      ...Array.from({ length: 30 }, (_, i) => man(`m${i}`)),
+      ...Array.from({ length: 30 }, (_, i) => woman(`w${i}`)),
+      ...Array.from({ length: 30 }, (_, i) => scenery(`n${i}`)),
+    ];
+    // A saturated long-time taste: both "general" and "female" weigh in the tens.
+    const taste = new Map([
+      ["p:female", 49],
+      ["c:suggestive", 43],
+      ["c:general", 32],
+      ["p:none", 14],
+      ["p:male", -13],
+    ]);
+    const out = rankForYou(vids, taste, {
+      nowMs: NOW,
+      limit: 20,
+      maxPerAuthor: 1,
+      random: () => 1,
+      segmentBoost: boost,
+    });
+    expect(out).toHaveLength(20);
+    expect(out.every((v) => v.people === "female")).toBe(true);
+  });
+
+  it("explores segments that aren't disliked, never the skipped one", () => {
+    const woman = (id: string) => ({
+      ...vid(id, "w" + id, "selfie " + id, 300),
+      sensitive: false,
+      suggestive: true,
+      people: "female" as const,
+    });
+    const man = (id: string) => ({
+      ...vid(id, "m" + id, "x " + id, 90000),
+      sensitive: true,
+      suggestive: true,
+      people: "male" as const,
+    });
+    const scenery = (id: string) => ({
+      ...vid(id, "n" + id, "y " + id, 5000),
+      people: "none" as const,
+    });
+    const vids = [
+      ...Array.from({ length: 40 }, (_, i) => man(`m${i}`)),
+      ...Array.from({ length: 40 }, (_, i) => woman(`w${i}`)),
+      ...Array.from({ length: 40 }, (_, i) => scenery(`n${i}`)),
+    ];
+    const taste = new Map([
+      ["p:female", 49],
+      ["c:suggestive", 43],
+      ["c:general", 32],
+      ["p:none", 14],
+    ]);
+    let i = 0;
+    const out = rankForYou(vids, taste, {
+      nowMs: NOW,
+      limit: 40,
+      random: () => (i++ % 10 === 0 ? 0 : 1),
+      explore: 0.05,
+      segmentBoost: boost,
+    });
+    const men = out.filter((v) => v.people === "male").length;
+    const others = out.filter((v) => v.people === "none").length;
+    expect(men).toBe(0);
+    expect(others).toBeGreaterThan(0);
+    expect(others).toBeLessThan(8);
+  });
+
+  it("names segments and loads them", () => {
+    expect(segmentOf({ adult: true, suggestive: true, sensitive: true, people: "female" })).toBe(
+      "adult|female",
+    );
+    expect(segmentOf({ sensitive: false })).toBe("general|?");
+    expect(segmentWhere("suggestive|female")).toBe(
+      "adult=not.is.true&adult_score=gte.0.08&people=eq.female",
+    );
+    expect(segmentWhere("general|?")).toBeNull();
+    expect(engagementOf(true, undefined)).toBe(1);
+    expect(engagementOf(false, 1)).toBe(0.4);
+    expect(engagementOf(false, 0.2)).toBe(0);
+  });
+
+  it("reads a long-time taste on a wider scale, so it doesn't saturate", () => {
+    expect(tasteScale(new Map([["p:female", 3]]))).toBe(6);
+    const big = new Map([["p:female", 60]]);
+    expect(tasteScale(big)).toBe(20);
+    expect(matchScore(["p:female"], big, tasteScale(big))).toBeGreaterThan(
+      matchScore(["p:female"], new Map([["p:female", 20]]), tasteScale(big)),
+    );
   });
 });

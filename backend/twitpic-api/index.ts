@@ -132,6 +132,10 @@ import {
   videoFeatures,
   notRepeatsOf,
   kindAffinity,
+  segmentAffinity,
+  segmentOf,
+  segmentWhere,
+  engagementOf,
   kindOf,
   type Kind,
   rankForYou,
@@ -2587,19 +2591,24 @@ async function seenBy(device: string): Promise<Map<string, number>> {
 }
 
 /** Videos this device liked (and hasn't unliked since) and ones it watched, in the last 90 days. */
-async function actedOn(device: string): Promise<{ liked: Set<string>; watched: Set<string> }> {
+async function actedOn(
+  device: string,
+): Promise<{ liked: Set<string>; watched: Map<string, number> }> {
   const since = new Date(Date.now() - 90 * 86400_000).toISOString();
-  const rows = await dbAll<{ tweet_id: string | null; kind: string }>(
-    `twitpic_events?select=tweet_id,kind&device_id=eq.${device}&kind=in.(like,unlike,watch)` +
+  const rows = await dbAll<{ tweet_id: string | null; kind: string; value: number | null }>(
+    `twitpic_events?select=tweet_id,kind,value&device_id=eq.${device}&kind=in.(like,unlike,watch)` +
       `&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc`,
     20_000,
   );
   const liked = new Set<string>();
-  const watched = new Set<string>();
+  // The most of each video played (1 = once through).
+  const watched = new Map<string, number>();
   const decided = new Set<string>();
   for (const x of rows) {
     if (!x.tweet_id) continue;
-    if (x.kind === "watch") watched.add(x.tweet_id);
+    if (x.kind === "watch") {
+      watched.set(x.tweet_id, Math.max(watched.get(x.tweet_id) ?? 0, x.value ?? 0));
+    }
     // Newest first: the latest like/unlike decides.
     else if (!decided.has(x.tweet_id)) {
       decided.add(x.tweet_id);
@@ -2707,6 +2716,60 @@ const SPACING_GAP_MIN = 8;
 /** Minutes of recent activity that steer the next page, and how much more they count. */
 const SESSION_MIN = 20;
 const SESSION_BOOST = 2;
+/** In the segment mix, a video seen in the last SESSION_MIN minutes counts this many times. */
+const SESSION_SEGMENT_WEIGHT = 3;
+/** Seen videos (newest first) whose segment is looked up for the mix. */
+const SEGMENT_IDS = 3000;
+/** Segments boosted at least this much get their own candidate pool; at most this many. */
+const FAVOURITE_SEGMENT_BOOST = 1.5;
+const FAVOURITE_SEGMENTS = 3;
+
+/** Each stored video's segment, kept in memory: it rarely changes, and a viewer has seen thousands. */
+const segmentMemo = new Map<string, string>();
+const SEGMENT_MEMO_MAX = 200_000;
+
+/** The segment of each of these videos (from `known`, memory, or a light database read). */
+async function segmentsOfIds(
+  ids: string[],
+  known: Map<string, Video>,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const missing: string[] = [];
+  for (const id of ids) {
+    const v = known.get(id);
+    const seg = v ? segmentOf(v) : segmentMemo.get(id);
+    if (seg) out.set(id, seg);
+    else missing.push(id);
+  }
+  const chunks: string[][] = [];
+  for (let i = 0; i < missing.length; i += 200) chunks.push(missing.slice(i, i + 200));
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      const r = await db(
+        `twitpic_videos?select=tweet_id,adult,adult_score,sensitive,people&tweet_id=in.(${chunk.map((i) => `"${i}"`).join(",")})`,
+      ).catch(() => null);
+      if (!r?.ok) return;
+      for (const row of (await r.json()) as {
+        tweet_id: string;
+        adult: boolean | null;
+        adult_score: number | null;
+        sensitive: boolean | null;
+        people: People | null;
+      }[]) {
+        const seg = segmentOf({
+          adult: row.adult ?? undefined,
+          suggestive: row.adult === true || (row.adult_score ?? 0) >= SUGGESTIVE_SCORE,
+          sensitive: row.sensitive === true,
+          people: row.people ?? undefined,
+        });
+        out.set(row.tweet_id, seg);
+        if (segmentMemo.size >= SEGMENT_MEMO_MAX) segmentMemo.clear();
+        segmentMemo.set(row.tweet_id, seg);
+      }
+    }),
+  );
+  return out;
+}
 
 /**
  * What this device did in the last few minutes, as taste deltas. Added on top of its long-run taste,
@@ -2889,13 +2952,6 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
   for (const [f, d] of await sessionTaste(device, new Map(rows.map((v) => [v.id, v])))) {
     taste.set(f, (taste.get(f) ?? 0) + d * SESSION_BOOST);
   }
-  // The admin's blocked words/handles, duration limits and de-duplication apply here too. Liked
-  // videos never come back: they live on the Likes page.
-  const pool = sortVideos(rows, "likes", Date.now(), {
-    ...lim.feed,
-    maxPerAuthor: 0,
-    maxPerTopic: 0,
-  }).filter((v) => !exclude.has(v.id) && !acted.liked.has(v.id));
   // Which kinds of video this device engages with, by rate: shown vs liked or watched.
   const byId = new Map(rows.map((v) => [v.id, v]));
   const stats: Partial<Record<Kind, { shown: number; engaged: number }>> = {};
@@ -2907,6 +2963,48 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
     st.engaged += acted.liked.has(id) ? 1 : acted.watched.has(id) ? 0.5 : 0;
   }
   const kindBoost = kindAffinity(stats);
+  // The same by segment (kind and who is shown), over every video seen, not only those in the
+  // pool; the last few minutes count SESSION_SEGMENT_WEIGHT times, so a session steers at once.
+  const segs = await timed("segments", segmentsOfIds([...seen.keys()].slice(0, SEGMENT_IDS), byId));
+  const segStats = new Map<string, { shown: number; engaged: number }>();
+  const sessionSince = Date.now() - SESSION_MIN * 60_000;
+  for (const [id, at] of seen) {
+    const seg = segs.get(id);
+    if (!seg) continue;
+    const w = at >= sessionSince ? SESSION_SEGMENT_WEIGHT : 1;
+    const st = segStats.get(seg) ?? { shown: 0, engaged: 0 };
+    st.shown += w;
+    st.engaged += w * engagementOf(acted.liked.has(id), acted.watched.get(id));
+    segStats.set(seg, st);
+  }
+  const segmentBoost = segmentAffinity(segStats);
+  // The pool is mostly the most liked videos overall; the favourite segments are loaded on their
+  // own as well, so they don't run short while unrelated ones are plentiful.
+  const favouriteSegs = [...segmentBoost.entries()]
+    .filter(([seg, b]) => b >= FAVOURITE_SEGMENT_BOOST && !seg.startsWith("*|"))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, FAVOURITE_SEGMENTS)
+    .map(([seg]) => segmentWhere(seg))
+    .filter((w): w is string => !!w);
+  const segRows = await timed(
+    "segpools",
+    Promise.all(
+      favouriteSegs.map((w) =>
+        shared(`select=*&${filter}&${w}&order=like_count.desc&limit=1000`).catch(
+          () => [] as Video[],
+        ),
+      ),
+    ),
+  );
+  for (const more of segRows) rows = mergeUnique(rows, more);
+  for (const v of rows) byId.set(v.id, v);
+  // The admin's blocked words/handles, duration limits and de-duplication apply here too. Liked
+  // videos never come back: they live on the Likes page.
+  const pool = sortVideos(rows, "likes", Date.now(), {
+    ...lim.feed,
+    maxPerAuthor: 0,
+    maxPerTopic: 0,
+  }).filter((v) => !exclude.has(v.id) && !acted.liked.has(v.id));
   const favouriteKind = (Object.entries(kindBoost) as [Kind, number][]).sort(
     (a, b) => b[1] - a[1],
   )[0];
@@ -2943,6 +3041,7 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
     weights: lim.feed.weights,
     gravity: lim.feed.gravity,
     kindBoost,
+    segmentBoost,
   };
   // Unseen videos first, always; a video already seen comes back only once nothing unseen is left.
   // Ranked three deep, then spread so clips of one story (fan re-cuts of the same moment) don't

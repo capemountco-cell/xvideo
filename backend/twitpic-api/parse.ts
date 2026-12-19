@@ -2040,12 +2040,16 @@ export type ForYouOptions = {
   gravity?: number;
   /** How much more (or less) this viewer engages with each kind of video; see `kindAffinity`. */
   kindBoost?: Partial<Record<Kind, number>>;
+  /** Per segment (see `segmentAffinity`); when given, it replaces `kindBoost`. */
+  segmentBoost?: Map<string, number>;
+  /** Exploration slots only go to segments boosted at least this much (not ones skipped a lot). */
+  exploreMinBoost?: number;
 };
 
 /** The kind of a video for the viewer's mix: 18+, suggestive, other sensitive, or general. */
 export type Kind = "adult" | "suggestive" | "sensitive" | "general";
 
-export function kindOf(v: Video): Kind {
+export function kindOf(v: Pick<Video, "adult" | "suggestive" | "sensitive">): Kind {
   if (v.adult === true) return "adult";
   if (v.suggestive) return "suggestive";
   if (v.sensitive === true) return "sensitive";
@@ -2083,11 +2087,103 @@ export function kindAffinity(
   return out;
 }
 
+/**
+ * A video's segment for the viewer's mix: its kind and who it shows ("suggestive|female"). Kind
+ * alone can't tell a viewer who likes women from one who likes men; segments can.
+ */
+export function segmentOf(v: Pick<Video, "adult" | "suggestive" | "sensitive" | "people">): string {
+  return `${kindOf(v)}|${v.people ?? "?"}`;
+}
+
+/** How much one video counts as engaged with: a like 1, a full watch 0.4, half a watch 0.15. */
+export function engagementOf(liked: boolean, watched: number | undefined): number {
+  if (liked) return 1;
+  if (watched === undefined) return 0;
+  if (watched >= 0.9) return 0.4;
+  if (watched >= 0.5) return 0.15;
+  return 0;
+}
+
+/** Below this many videos shown, segments stay neutral. */
+export const SEGMENT_MIN_SHOWN = 20;
+/** Videos' worth of "average" each segment starts from, so a few lucky likes don't decide it. */
+export const SEGMENT_PRIOR = 8;
+export const SEGMENT_MIN_BOOST = 0.02;
+export const SEGMENT_MAX_BOOST = 12;
+
+/**
+ * How strongly a viewer prefers each segment: its engagement rate against their overall rate,
+ * squared, so the favourite segments fill the page (as on TikTok) and the ones skipped again and
+ * again all but disappear. Segments with little evidence stay near 1: they are where exploration
+ * happens. Each "who is shown" also gets an overall entry, "*|female" etc., across every kind: a
+ * segment never shown takes it, and exploration skips people the viewer skips in every kind.
+ */
+export function segmentAffinity(
+  stats: Map<string, { shown: number; engaged: number }>,
+): Map<string, number> {
+  let shown = 0;
+  let engaged = 0;
+  for (const st of stats.values()) {
+    shown += st.shown;
+    engaged += st.engaged;
+  }
+  const out = new Map<string, number>();
+  if (shown < SEGMENT_MIN_SHOWN) return out;
+  const overall = (engaged + 0.5) / (shown + 5);
+  const byPeople = new Map<string, { shown: number; engaged: number }>();
+  for (const [seg, st] of stats) {
+    const key = `*|${seg.split("|")[1] ?? "?"}`;
+    const p = byPeople.get(key) ?? { shown: 0, engaged: 0 };
+    p.shown += st.shown;
+    p.engaged += st.engaged;
+    byPeople.set(key, p);
+  }
+  for (const [seg, st] of [...stats, ...byPeople]) {
+    const rate = (st.engaged + SEGMENT_PRIOR * overall) / (st.shown + SEGMENT_PRIOR);
+    const ratio = rate / overall;
+    out.set(seg, Math.min(SEGMENT_MAX_BOOST, Math.max(SEGMENT_MIN_BOOST, ratio * ratio)));
+  }
+  return out;
+}
+
+/**
+ * The query part (PostgREST) that loads a segment's videos, or null for "who is shown: unknown".
+ * It may return a few videos of a neighbouring segment; ranking sorts them out.
+ */
+export function segmentWhere(seg: string): string | null {
+  const [kind, people] = seg.split("|");
+  if (!people || people === "?" || !/^[a-z]+$/.test(people)) return null;
+  const who = `people=eq.${people}`;
+  switch (kind) {
+    case "adult":
+      return `adult=eq.true&${who}`;
+    case "suggestive":
+      return `adult=not.is.true&adult_score=gte.${SUGGESTIVE_SCORE}&${who}`;
+    case "sensitive":
+      return `adult=not.is.true&sensitive=eq.true&${who}`;
+    case "general":
+      return `adult=not.is.true&sensitive=is.false&${who}`;
+    default:
+      return null;
+  }
+}
+
 /** How well a video matches a taste: 1 is neutral, up to 3 for a strong match, down to 0.25. */
-export function matchScore(features: string[], taste: Map<string, number>): number {
+export function matchScore(features: string[], taste: Map<string, number>, scale = 6): number {
   let s = 0;
   for (const f of features) s += taste.get(f) ?? 0;
-  return Math.max(0.25, 1 + 2 * Math.tanh(s / 6));
+  return Math.max(0.25, 1 + 2 * Math.tanh(s / scale));
+}
+
+/**
+ * The scale matchScore reads a taste on. Taste weights only grow, so with a fixed scale a long-time
+ * viewer's taste saturates: nearly every video scores the maximum and the taste stops choosing.
+ * Scaling with the largest weight keeps the gap between a strong and a weak match.
+ */
+export function tasteScale(taste: Map<string, number>): number {
+  let top = 0;
+  for (const w of taste.values()) top = Math.max(top, Math.abs(w));
+  return Math.max(6, top / 3);
 }
 
 /** How many of these videos the taste counts as related. */
@@ -2126,17 +2222,25 @@ export function rankForYou(
   const minMatch = o.related ?? RELATED_MATCH;
   const pops = candidates.map((v) => Math.log10(1 + trendScore(v, o.nowMs, o.weights, o.gravity)));
   const top = Math.max(1e-9, ...pops);
+  const scale = tasteScale(taste);
   const all = candidates.map((v, i) => {
     const pop = 0.15 + 0.85 * ((pops[i] ?? 0) / top);
     const hours = Math.max(0, (o.nowMs - Date.parse(v.createdAt)) / 3_600_000);
     const novelty = 0.5 + 0.5 * Math.exp(-hours / 72);
-    const raw = matchScore(videoFeatures(v), taste);
-    const match = raw * (o.kindBoost?.[kindOf(v)] ?? 1);
+    const raw = matchScore(videoFeatures(v), taste, scale);
+    const who = `*|${v.people ?? "?"}`;
+    const peopleBoost = o.segmentBoost?.get(who) ?? 1;
+    const boost = o.segmentBoost
+      ? (o.segmentBoost.get(segmentOf(v)) ?? peopleBoost)
+      : (o.kindBoost?.[kindOf(v)] ?? 1);
+    const match = raw * boost;
     return {
       v,
       handle: v.author.handle.toLowerCase(),
       pop,
       raw,
+      boost,
+      peopleBoost,
       match,
       score: pop * match * novelty,
     };
@@ -2148,8 +2252,20 @@ export function rankForYou(
     ? scored.filter((s) => s.match >= minMatch).sort(byScore)
     : [...scored].sort(byScore);
   // Popular videos the taste is neutral on (not disliked): a little discovery, and the fallback.
+  // With segments, exploration is any segment not skipped again and again, so a new interest can
+  // show up; one the viewer keeps skipping (boost under exploreMinBoost) is left out.
+  const exploreMin = o.exploreMinBoost ?? 0.1;
   const neutral = strong
-    ? scored.filter((s) => s.match < minMatch && s.match >= 0.95).sort((a, b) => b.pop - a.pop)
+    ? scored
+        .filter((s) =>
+          o.segmentBoost
+            ? s.match < minMatch &&
+              s.raw >= 0.95 &&
+              s.boost >= exploreMin &&
+              s.peopleBoost >= exploreMin
+            : s.match < minMatch && s.match >= 0.95,
+        )
+        .sort((a, b) => b.pop - a.pop)
     : [];
   const used = new Set<string>();
   const perPage = new Map<string, number>();
