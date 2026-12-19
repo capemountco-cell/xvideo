@@ -1206,11 +1206,13 @@ export function mediaId(url: string): string | null {
 /**
  * Keeps the first of each video, in the order given. Two tweets are the same video when they carry the
  * same media (X's MediaIdDeduplicationFilter), or when the file has the same length to the millisecond
- * and the same shape (a re-upload of the same file; X uses visual clusters we don't have).
+ * and the same shape (a re-upload of the same file; X uses visual clusters we don't have). Clips are
+ * often cut to a standard length (15 s, 10 s, 8 s), so between two accounts a clip under a minute
+ * counts only when the posters look alike too.
  */
 export function dedupeVideos(videos: Video[]): Video[] {
   const media = new Set<string>();
-  const files = new Map<number, number[]>();
+  const files = new Map<number, { ar: number; handle: string; look: Look | null }[]>();
   const looks: (Look & { ar: number | null })[] = [];
   const events: EventKey[] = [];
   const out: Video[] = [];
@@ -1229,10 +1231,18 @@ export function dedupeVideos(videos: Video[]): Video[] {
     const event = eventKey(v);
     if (event && events.some((e) => sameEventKey(e, event))) continue;
     // Very short clips collide by chance, so length only counts from 4 seconds.
+    const handle = v.author.handle.toLowerCase();
     if (d && d >= 4000 && ar) {
       const seen = files.get(d) ?? [];
-      if (seen.some((x) => Math.abs(x - ar) / x < 0.02)) continue;
-      seen.push(ar);
+      if (
+        seen.some(
+          (x) =>
+            Math.abs(x.ar - ar) / x.ar < 0.02 &&
+            (d >= LENGTH_ALONE_MS || sameFileOwner(x, handle, look)),
+        )
+      )
+        continue;
+      seen.push({ ar, handle, look });
       files.set(d, seen);
     }
     if (m) media.add(m);
@@ -1240,6 +1250,78 @@ export function dedupeVideos(videos: Video[]): Video[] {
     out.push(v);
   }
   return out;
+}
+
+/**
+ * Between two accounts, a clip of the same length and shape is the same only with posters this close;
+ * short clips are often cut to a standard length (15 s, 10 s, 8 s), so a match there means little.
+ */
+export const LENGTH_POSTER_BITS = 12;
+/** From this length on, the same length to the millisecond is evidence enough of the same file. */
+export const LENGTH_ALONE_MS = 60_000;
+
+function wholeBits(a: Look | null, b: Look | null): number | null {
+  const x = a?.scales[0];
+  const y = b?.scales[0];
+  if (!x || !y) return null;
+  return popcount(x.hi ^ y.hi) + popcount(x.lo ^ y.lo);
+}
+
+function sameFileOwner(
+  x: { handle: string; look: Look | null },
+  handle: string,
+  look: Look | null,
+) {
+  if (x.handle === handle) return true;
+  const bits = wholeBits(x.look, look);
+  return bits !== null && bits <= LENGTH_POSTER_BITS;
+}
+
+/**
+ * The candidates that are not plainly one of the `seen` videos again: the same upload (media id), the
+ * same whole poster (a re-upload or re-encode), or a file of the same length and shape from the same
+ * account (from any account for a clip of a minute or more).
+ * Unlike dedupeVideos, nothing looser counts, so a different video that only resembles one already
+ * seen (a similar picture, the same standard length, a similar scene) still shows.
+ */
+export function strictRepeatsOf(candidates: Video[], seen: Video[]): Video[] {
+  const media = new Set<string>();
+  const looks: (Look & { ar: number | null })[] = [];
+  const files = new Map<string, number[]>();
+  const shape = (v: Video) =>
+    v.video.width && v.video.height ? v.video.width / v.video.height : null;
+  for (const v of seen) {
+    const m = mediaId(v.video.url);
+    if (m) media.add(m);
+    const look = posterLooks(v.posterHash);
+    const ar = shape(v);
+    if (look) looks.push({ ...look, ar });
+    const d = v.video.durationMs;
+    if (d && d >= 4000 && ar) {
+      const k = d >= LENGTH_ALONE_MS ? `*|${d}` : `${v.author.handle.toLowerCase()}|${d}`;
+      files.set(k, [...(files.get(k) ?? []), ar]);
+    }
+  }
+  return candidates.filter((v) => {
+    const m = mediaId(v.video.url);
+    if (m && media.has(m)) return false;
+    const look = posterLooks(v.posterHash);
+    const ar = shape(v);
+    if (look) {
+      for (const l of looks) {
+        const bits = wholeBits(l, look);
+        const sameShape = !ar || !l.ar || Math.abs(l.ar - ar) / l.ar < SHAPE_TOLERANCE;
+        if (bits !== null && sameShape && bits <= SAME_POSTER_BITS) return false;
+      }
+    }
+    const d = v.video.durationMs;
+    if (d && d >= 4000 && ar) {
+      const prev =
+        files.get(d >= LENGTH_ALONE_MS ? `*|${d}` : `${v.author.handle.toLowerCase()}|${d}`) ?? [];
+      if (prev.some((x) => Math.abs(x - ar) / x < 0.02)) return false;
+    }
+    return true;
+  });
 }
 
 /** Posters this many bits apart or fewer count as the same picture (unrelated videos start near 10). */
@@ -1381,7 +1463,10 @@ export function sameEvent(a: EventFields, b: EventFields): boolean {
   return !!ea && !!eb && sameEventKey(ea, eb);
 }
 
-type EventFields = Pick<Video, "posterHash" | "createdAt" | "tags" | "people" | "scene">;
+type EventFields = Pick<
+  Video,
+  "posterHash" | "createdAt" | "tags" | "people" | "scene" | "adult" | "suggestive"
+>;
 
 type EventKey = {
   t: number;
@@ -1394,6 +1479,9 @@ type EventKey = {
 };
 
 function eventKey(v: EventFields): EventKey | null {
+  // "The same moment filmed by someone else" is for news and scenes; a creator's suggestive or 18+
+  // clips look alike (one person, similar light) without being the same moment.
+  if (v.adult === true || v.suggestive === true) return null;
   const color = colorOf(v.posterHash);
   const t = Date.parse(v.createdAt);
   if (!color || !Number.isFinite(t)) return null;
@@ -2327,6 +2415,52 @@ export function notRepeatsOf(candidates: Video[], seen: Video[]): Video[] {
     dedupeVideos([...seen, ...candidates.filter((v) => !seenIds.has(v.id))]).map((v) => v.id),
   );
   return candidates.filter((v) => !seenIds.has(v.id) && kept.has(v.id));
+}
+
+/** Once unseen videos of a favourite segment run out, ones seen at least this long ago come back. */
+export const REWATCH_AFTER_H = 24;
+/** While favourites can be brought back, at most this many of a page's slots go to anything else. */
+export const EXPLORE_SLOTS = 2;
+
+/**
+ * A page that stays with what the viewer likes when the unseen videos of that kind have run out: the
+ * page's favourites first, then favourites seen a while ago (`rewatch`, best first, one per account),
+ * with up to `exploreSlots` of the page's other videos kept for discovery, placed through the page.
+ * Other videos fill in only when there is nothing of the favourite kind left to bring back.
+ */
+export function fillWithFavourites(
+  page: Video[],
+  rewatch: Video[],
+  isFavourite: (v: Video) => boolean,
+  limit: number,
+  exploreSlots = EXPLORE_SLOTS,
+  canExplore: (v: Video) => boolean = () => true,
+): Video[] {
+  const favs = page.filter(isFavourite);
+  const others = page.filter((v) => !isFavourite(v));
+  if (!others.length) return page.slice(0, limit);
+  // Discovery only from kinds the viewer doesn't skip again and again.
+  const explore = others.filter(canExplore).slice(0, exploreSlots);
+  const ids = new Set(page.map((v) => v.id));
+  const handles = new Set(favs.map((v) => v.author.handle.toLowerCase()));
+  const main = [...favs];
+  for (const v of rewatch) {
+    if (main.length >= limit - explore.length) break;
+    const h = v.author.handle.toLowerCase();
+    if (ids.has(v.id) || handles.has(h) || !isFavourite(v)) continue;
+    ids.add(v.id);
+    handles.add(h);
+    main.push(v);
+  }
+  // Short of favourites even so: the page's other videos fill the rest, best first.
+  const rest = others
+    .filter((v) => !explore.includes(v))
+    .slice(0, Math.max(0, limit - explore.length - main.length));
+  const out = [...main, ...rest];
+  // The discovery picks go through the page (about every fifth), not all at the end.
+  const step = Math.max(2, Math.floor(limit / (explore.length + 1)));
+  explore.forEach((v, i) => out.splice(Math.min(out.length, step * (i + 1) - 1), 0, v));
+  return out.slice(0, limit);
 }
 
 /** Clips of one story (fan accounts re-cutting the same moment) stay at least this many apart. */

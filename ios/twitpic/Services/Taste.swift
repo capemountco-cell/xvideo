@@ -81,6 +81,10 @@ final class WatchTracker {
     private var done = false
     private let onWatched: (() -> Void)?
     private var watchedFired = false
+    /// While the feed sits on its last video waiting for the next page, the video loops on its own:
+    /// that time says nothing about the viewer's taste, so it isn't counted.
+    private var holding = false
+    private var held = false
 
     /// `onWatched` runs once, when the video has really played for `Taste.watchedSeconds`.
     init(video: Video, player: AVPlayer, onWatched: (() -> Void)? = nil) {
@@ -96,11 +100,18 @@ final class WatchTracker {
         }
     }
 
+    /// On while the feed is waiting for more videos with this one on screen (see `holding`).
+    func hold(_ on: Bool) {
+        holding = on
+        if on { held = true }
+    }
+
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
         let d = t - last
-        if d > 0, d < 2 { played += d }
         last = t
+        if holding { return }
+        if d > 0, d < 2 { played += d }
         if !watchedFired, played >= Taste.watchedSeconds {
             watchedFired = true
             onWatched?()
@@ -115,6 +126,14 @@ final class WatchTracker {
         let seconds = Date().timeIntervalSince(start)
         // Flicked past before it could be seen: no signal either way.
         if seconds < 0.4 { return }
+        // It sat waiting for the next page for a while: only what played outside that counts, as a
+        // watch (leaving a video that was stuck on screen isn't a skip).
+        if held {
+            let itemDuration = player?.currentItem?.duration.seconds
+            guard played >= 0.5, let dur = duration ?? itemDuration, dur.isFinite, dur > 0 else { return }
+            Taste.track(.watch, id, value: (min(played, dur) / dur * 100).rounded() / 100)
+            return
+        }
         if seconds < Taste.skipSeconds {
             Taste.track(.skip, id)
             return

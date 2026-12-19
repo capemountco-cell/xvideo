@@ -89,6 +89,16 @@ struct RankingView: View {
     /// Videos already liked when this list loaded: Likes has them, so Top leaves them out. One liked
     /// while browsing stays put (with its filled heart) until the list loads again.
     @State private var likedBefore: Set<String> = []
+    /// Next pages in a row that added nothing to what is shown.
+    @State private var blankPages = 0
+    private static let maxBlankPages = 3
+
+    /// The next page, counting it as blank when none of its videos shows.
+    private func loadMore() async {
+        let before = shown.count
+        await model.loadMore(filter: filter)
+        blankPages = shown.count > before ? 0 : blankPages + 1
+    }
     private var filter: ContentFilter { Settings.contentFilter(sensitive: sensitiveLevel, adult: adultLevel, people: peopleLevel,
                                                                    memes: memesLevel, violence: violenceLevel, ads: adsLevel, pairing: pairing) }
 
@@ -131,6 +141,8 @@ struct RankingView: View {
             .fullScreenCover(item: $player) { target in
                 PlayerScreen(videos: target.videos, startIndex: target.index)
             }
+            // A list that starts over (another sort, range or filter) gets the automatic pages back.
+            .onChange(of: model.key + filter.rawValue + "\(tallOnly)") { _, _ in blankPages = 0 }
             .task(id: model.key + filter.rawValue) {
                 likedBefore = Set(liked.map(\.videoID))
                 await model.load(filter: filter)
@@ -224,17 +236,30 @@ struct RankingView: View {
                 player = PlayerTarget(videos: list, index: index)
             }
             if let next = model.nextOffset {
-                // Keyed by the next page and the failures so far: the spinner stays on screen while
-                // pages arrive, and a plain .task would ask only once (the list stopped at 60).
-                ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                    .task(id: "\(next)-\(model.loadMoreFailures)") {
-                        if model.loadMoreFailures > 0 {
-                            try? await Task.sleep(for: .seconds(min(2 * model.loadMoreFailures, 20)))
-                            if Task.isCancelled { return }
-                        }
-                        await model.loadMore(filter: filter)
+                if blankPages >= Self.maxBlankPages {
+                    // Pages keep coming back with nothing to show (Portrait Only hides them all): stop
+                    // asking on our own, or the whole ranking downloads in the background.
+                    Button("Load more") {
+                        blankPages = 0
+                        Task { await loadMore() }
                     }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                } else {
+                    // Keyed by the next page and the failures so far: the spinner stays on screen while
+                    // pages arrive, and a plain .task would ask only once (the list stopped at 60).
+                    // Nothing loads while the tab is hidden behind another one.
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: 60)
+                        .task(id: "\(next)-\(model.loadMoreFailures)-\(tabHidden)") {
+                            guard !tabHidden else { return }
+                            if model.loadMoreFailures > 0 {
+                                try? await Task.sleep(for: .seconds(min(2 * model.loadMoreFailures, 20)))
+                                if Task.isCancelled { return }
+                            }
+                            await loadMore()
+                        }
+                }
             }
         }
     }

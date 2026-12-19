@@ -131,6 +131,10 @@ import {
   tasteDeltas,
   videoFeatures,
   notRepeatsOf,
+  strictRepeatsOf,
+  fillWithFavourites,
+  REWATCH_AFTER_H,
+  EXPLORE_SLOTS,
   kindAffinity,
   STARS,
   STAR_HANDLES,
@@ -3005,12 +3009,16 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
   for (const more of segRows) rows = mergeUnique(rows, more);
   for (const v of rows) byId.set(v.id, v);
   // The admin's blocked words/handles, duration limits and de-duplication apply here too. Liked
-  // videos never come back: they live on the Likes page.
-  const pool = sortVideos(rows, "likes", Date.now(), {
-    ...lim.feed,
-    maxPerAuthor: 0,
-    maxPerTopic: 0,
-  }).filter((v) => !exclude.has(v.id) && !acted.liked.has(v.id));
+  // videos never come back: they live on the Likes page. De-duplication runs over the unseen videos
+  // only: run over the seen ones too, a popular video already watched would stand for every unseen
+  // one that merely resembles it, and a viewer who watched a lot of one kind would get none of it.
+  const feedCfg = { ...lim.feed, maxPerAuthor: 0, maxPerTopic: 0 };
+  const pool = sortVideos(
+    rows.filter((v) => !seen.has(v.id)),
+    "likes",
+    Date.now(),
+    feedCfg,
+  ).filter((v) => !exclude.has(v.id) && !acted.liked.has(v.id));
   const favouriteKind = (Object.entries(kindBoost) as [Kind, number][]).sort(
     (a, b) => b[1] - a[1],
   )[0];
@@ -3025,10 +3033,8 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
     ]),
   ].slice(0, 400);
   const sentVideos = await timed("sent", videosByIds(shownIds, byIdAll(rows)));
-  const unseen = notRepeatsOf(
-    pool.filter((v) => !seen.has(v.id)),
-    sentVideos,
-  );
+  // Never a plain repeat (the same upload or picture) of a video seen or sent already.
+  const unseen = strictRepeatsOf(pool, [...rows.filter((v) => seen.has(v.id)), ...sentVideos]);
   // Spread each account out: at most 3 of its videos per 30 minutes, at least 8 minutes apart.
   // Videos already sent but not yet viewed (the client's list) count as shown now.
   const recentIds = [...seen.entries()]
@@ -3057,11 +3063,53 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
     .slice(-STORY_GAP)
     .map((id) => sentById.get(id))
     .filter((v): v is Video => !!v);
-  const videos = spreadStories(
+  const ranked = spreadStories(
     rankForYou(unseen, taste, { ...opts, limit: limit * 3 }),
     lastSent,
     limit,
   );
+  // Like TikTok: once the unseen videos of the kinds this device engages with run out, it stays with
+  // those kinds (ones seen a day or more ago, the best watched first) rather than turning to whatever
+  // else is unseen; a couple of slots per page still go to other videos, so a new interest can show.
+  const favouriteSegNames = new Set(
+    [...segmentBoost.entries()]
+      .filter(([seg, b]) => b >= FAVOURITE_SEGMENT_BOOST && !seg.startsWith("*|"))
+      .map(([seg]) => seg),
+  );
+  const isFavourite = (v: Video) => favouriteSegNames.has(segmentOf(v));
+  let videos = ranked;
+  if (favouriteSegNames.size && ranked.some((v) => !isFavourite(v))) {
+    const rewatchBefore = now - REWATCH_AFTER_H * 3_600_000;
+    const rewatch = sortVideos(
+      rows.filter(
+        (v) =>
+          isFavourite(v) &&
+          (seen.get(v.id) ?? now) < rewatchBefore &&
+          !exclude.has(v.id) &&
+          !acted.liked.has(v.id) &&
+          !blocked.has(v.author.handle.toLowerCase()),
+      ),
+      "likes",
+      now,
+      feedCfg,
+    ).sort(
+      (a, b) =>
+        (acted.watched.get(b.id) ?? 0) - (acted.watched.get(a.id) ?? 0) ||
+        (seen.get(a.id) ?? 0) - (seen.get(b.id) ?? 0),
+    );
+    // Unseen favourites the ranking put lower come first, then the ones seen a while ago.
+    const moreUnseen = rankForYou(unseen.filter(isFavourite), taste, { ...opts, limit: limit * 2 });
+    videos = fillWithFavourites(
+      ranked,
+      [...moreUnseen, ...strictRepeatsOf(rewatch, sentVideos)],
+      isFavourite,
+      limit,
+      EXPLORE_SLOTS,
+      (v) =>
+        (segmentBoost.get(segmentOf(v)) ?? 1) >= 0.1 &&
+        (segmentBoost.get(`*|${v.people ?? "?"}`) ?? 1) >= 0.1,
+    );
+  }
   took["ranked"] = Date.now() - t0;
   const rt = (globalThis as { EdgeRuntime?: { waitUntil(p: Promise<unknown>): void } }).EdgeRuntime;
   if (wantsAdult) {
@@ -3108,8 +3156,13 @@ async function forYou(req: Request, p: URLSearchParams, retried = false): Promis
     // Everything stored has been seen. Rather than end the feed, bring back the videos seen longest
     // ago (liked ones stay on the Likes page); the top-ups above keep adding new ones meanwhile.
     const taken = new Set(videos.map((v) => v.id));
-    const again = pool
-      .filter((v) => seen.has(v.id) && !taken.has(v.id))
+    const again = sortVideos(
+      rows.filter((v) => seen.has(v.id)),
+      "likes",
+      Date.now(),
+      feedCfg,
+    )
+      .filter((v) => !exclude.has(v.id) && !acted.liked.has(v.id) && !taken.has(v.id))
       .sort((a, b) => (seen.get(a.id) ?? 0) - (seen.get(b.id) ?? 0));
     videos.push(...notRepeatsOf(again, videos).slice(0, limit - videos.length));
   }

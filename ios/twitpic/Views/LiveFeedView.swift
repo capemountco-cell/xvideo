@@ -31,9 +31,16 @@ final class LiveFeedModel {
         await load(filter: filter, reset: false)
     }
 
-    /// Loads the next page once the viewer is five videos from the end.
+    /// Videos per page, and how far from the end the next page is asked for: a page takes the server
+    /// a few seconds, and a viewer flicking through can pass a video every second or two, so it starts
+    /// early enough that the viewer doesn't reach the end and sit waiting.
+    static let pageSize = 15
+    static let prefetchAhead = 10
+
+    /// Loads the next page once the viewer is `prefetchAhead` videos from the end.
     func loadMoreIfNeeded(current id: String?, filter: ContentFilter) async {
-        guard emptyAt.map({ Date().timeIntervalSince($0) > 20 }) ?? true, let id, let i = videos.firstIndex(where: { $0.id == id }), i >= videos.count - 5 else { return }
+        guard emptyAt.map({ Date().timeIntervalSince($0) > 20 }) ?? true, let id, let i = videos.firstIndex(where: { $0.id == id }),
+              i >= videos.count - Self.prefetchAhead else { return }
         await load(filter: filter, reset: false)
     }
 
@@ -43,7 +50,7 @@ final class LiveFeedModel {
         isLoading = videos.isEmpty
         defer { busy = false; isLoading = false }
         do {
-            let page = try await api.forYou(limit: 10, exclude: reset ? [] : videos.map(\.id), filter: filter)
+            let page = try await api.forYou(limit: Self.pageSize, exclude: reset ? [] : videos.map(\.id), filter: filter)
             sourceOffline = page.error != nil
             refreshedAt = page.refreshedAt
             emptyAt = page.videos.isEmpty ? Date() : nil
@@ -165,7 +172,7 @@ struct LiveFeedView: View {
                         let active = isActive && video.id == (current ?? model.videos.first?.id)
                         let currentIndex = model.videos.firstIndex { $0.id == (current ?? model.videos.first?.id) } ?? 0
                         FeedCell(video: video, isActive: active, isNear: abs(i - currentIndex) <= 1, muted: muted,
-                                 chrome: chrome, bottomInset: barHeight) {
+                                 chrome: chrome, bottomInset: barHeight, waiting: active && atEnd) {
                             withAnimation(.easeInOut(duration: 0.2)) { chrome.toggle() }
                         }
                             .containerRelativeFrame([.horizontal, .vertical])
@@ -225,6 +232,9 @@ private struct FeedCell: View {
     let chrome: Bool
     /// Room for the search field and tabs while they show.
     let bottomInset: CGFloat
+    /// The last video loaded, on screen while the next page is on its way: it loops by itself
+    /// meanwhile, and that doesn't count toward the viewer's taste.
+    var waiting = false
     let onTap: () -> Void
     @State private var looper: LoopingPlayer?
     /// True once the player has a frame to draw; until then the poster shows.
@@ -303,6 +313,7 @@ private struct FeedCell: View {
             if !near { looper?.pause(); looper = nil; frameReady = false }
         }
         .onDisappear { tracker?.finish(); tracker = nil }
+        .onChange(of: waiting, initial: true) { _, w in tracker?.hold(w) }
         .onChange(of: isActive, initial: true) { _, active in syncPlayback(active) }
         .onChange(of: looper == nil) { _, _ in syncPlayback(isActive) }
         .onChange(of: muted, initial: true) { _, m in
@@ -323,6 +334,7 @@ private struct FeedCell: View {
                 tracker = WatchTracker(video: video, player: looper.player) { [video, context] in
                     Library.recordWatch(video, in: context)
                 }
+                tracker?.hold(waiting)
             }
         } else {
             tracker?.finish()
