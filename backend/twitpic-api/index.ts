@@ -49,6 +49,7 @@ import {
   seoTopic,
   seoHandle,
   seoIndexable,
+  isRemovedHandle,
   SEO_TOPICS,
   SEO_BLOCKED_TAGS,
   seoSafe,
@@ -809,7 +810,8 @@ async function enrich(tweets: unknown[], deadline = Date.now() + 60_000): Promis
 // ---------- cache ----------
 
 /** Saves videos. `sensitive` marks them as X-sensitive (they came from a "-filter:safe" search). */
-async function upsertVideos(videos: Video[], sensitive = false): Promise<void> {
+async function upsertVideos(all: Video[], sensitive = false): Promise<void> {
+  const videos = all.filter((v) => !isRemovedHandle(v.author.handle));
   if (!videos.length) return;
   const now = new Date().toISOString();
   const r = await db("twitpic_videos?on_conflict=tweet_id", {
@@ -914,7 +916,8 @@ async function loadRows(query: string): Promise<Video[]> {
   // Videos the 18+ check hid for everyone never leave the database.
   const r = await db(`twitpic_videos?${query}&hidden=is.false`);
   if (!r.ok) throw new Error(`db ${r.status}`);
-  const rows = (await r.json()) as Row[];
+  // Accounts removed after a copyright notice never leave the database either.
+  const rows = ((await r.json()) as Row[]).filter((x) => !isRemovedHandle(x.author_handle));
   hashLater(rows.filter((x) => needsPosterHash(x.poster_hash)).map((x) => x.tweet_id));
   return rows.map(fromRow);
 }
@@ -3461,6 +3464,7 @@ async function seo(p: URLSearchParams): Promise<Response> {
   if (kind === "creator") {
     const handle = seoHandle(p.get("handle") ?? "");
     if (!handle) return json({ error: "Bad handle" }, 400);
+    if (isRemovedHandle(handle)) return json({ error: "Removed" }, 404);
     const videos = await cached(
       `seo|creator|${handle.toLowerCase()}`,
       SEO_FRESH_MS,
@@ -3979,7 +3983,9 @@ async function video(p: URLSearchParams): Promise<Response> {
       signal: AbortSignal.timeout(8000),
     });
     const v = r.ok ? fxStatusToVideo(await r.json()) : null;
-    if (!v || v.id !== id) return json({ error: "Not found" }, 404);
+    if (!v || v.id !== id || isRemovedHandle(v.author.handle)) {
+      return json({ error: "Not found" }, 404);
+    }
     await upsertVideos([v], v.sensitive);
     return json({ video: v }, 200, 60);
   } catch {

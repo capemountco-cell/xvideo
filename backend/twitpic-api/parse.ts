@@ -2830,6 +2830,18 @@ export const SEO_BLOCKED_TAGS: ReadonlySet<string> = new Set([
 export const SEO_WHERE = `hidden=is.false&sensitive=is.false&adult=not.is.true&like_count=gte.${SEO_MIN_LIKES}`;
 
 /** A creator handle as an address segment (X handles: letters, digits, underscore). */
+/**
+ * Accounts taken off the site after a copyright notice (Google forwards them from Search Console):
+ * no creator page, none of their videos anywhere, and they are never stored again. Lower case.
+ */
+export const REMOVED_HANDLES: ReadonlySet<string> = new Set([
+  "_ren_agade_", // Google copyright notice 5-5986000042363-0352718444, 2026-12-19
+]);
+
+export function isRemovedHandle(handle: string | null | undefined): boolean {
+  return !!handle && REMOVED_HANDLES.has(handle.toLowerCase());
+}
+
 export function seoHandle(h: string): string | null {
   return /^[A-Za-z0-9_]{1,15}$/.test(h) ? h : null;
 }

@@ -144,3 +144,13 @@ describe("staying with favourites", () => {
     expect(fillWithFavourites(page, [], isFavourite, 3)).toHaveLength(3);
   });
 });
+
+describe("accounts removed after a copyright notice", () => {
+  it("matches whatever the case", async () => {
+    const { isRemovedHandle } = await import("../../backend/twitpic-api/parse.ts");
+    expect(isRemovedHandle("_Ren_agade_")).toBe(true);
+    expect(isRemovedHandle("_ren_agade_")).toBe(true);
+    expect(isRemovedHandle("Ren_agade")).toBe(false);
+    expect(isRemovedHandle(null)).toBe(false);
+  });
+});

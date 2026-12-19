@@ -1,5 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { SITE, TRENDING, fetchSitemapData, type SitemapData } from "@/lib/twitpic/seo";
+import {
+  SITE,
+  TRENDING,
+  fetchSitemapData,
+  isRemovedHandle,
+  type SitemapData,
+} from "@/lib/twitpic/seo";
 
 /**
  * /sitemap.xml: every page worth a search result. The rankings and topics first, then creators,
@@ -26,7 +32,9 @@ export const Route = createFileRoute("/sitemap.xml")({
           ...data.topics.map((t) => entry(`/topic/${t}`, now, "daily", "0.8")),
           ...((data.stars ?? []).length ? [entry("/stars", now, "daily", "0.8")] : []),
           ...(data.stars ?? []).map((t) => entry(`/star/${t}`, undefined, "daily", "0.7")),
-          ...data.creators.map((h) => entry(`/creator/${h}`, undefined, "weekly", "0.5")),
+          ...data.creators
+            .filter((h) => !isRemovedHandle(h))
+            .map((h) => entry(`/creator/${h}`, undefined, "weekly", "0.5")),
           ...data.videos.map((v) => entry(`/v/${v.id}`, v.at, undefined, "0.6")),
         ];
         const xml =

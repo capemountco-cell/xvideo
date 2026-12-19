@@ -11,6 +11,7 @@ export {
   STARS,
   STAR_MIN_VIDEOS,
   starBySlug,
+  isRemovedHandle,
 } from "../../../backend/twitpic-api/parse.ts";
 export type { SeoTopic };
 export type { Star } from "../../../backend/twitpic-api/parse.ts";

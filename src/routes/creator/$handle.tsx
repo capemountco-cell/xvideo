@@ -1,14 +1,22 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { SeoPage } from "@/components/twitpic/SeoPage";
-import { canonical, fetchCreatorVideos, itemList, jsonLd, seoHandle } from "@/lib/twitpic/seo";
+import {
+  canonical,
+  fetchCreatorVideos,
+  isRemovedHandle,
+  itemList,
+  jsonLd,
+  seoHandle,
+} from "@/lib/twitpic/seo";
 import type { Video } from "@/lib/twitpic/types";
 
 /** /creator/<handle>: a creator's most viral videos on X. */
 export const Route = createFileRoute("/creator/$handle")({
   loader: async ({ params }) => {
     const handle = seoHandle(params.handle);
-    if (!handle) throw notFound();
+    // Taken off the site after a copyright notice: gone for good, not just empty.
+    if (!handle || isRemovedHandle(handle)) throw notFound();
     let videos: Video[] = [];
     try {
       videos = await fetchCreatorVideos(handle);
