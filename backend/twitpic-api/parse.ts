@@ -2797,3 +2797,188 @@ export function median(xs: number[]): number {
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 }
+
+// ---- performer pages (/star/<slug>) ----
+
+/**
+ * Performers with a page of their own. A page only ever shows videos the performer posted from
+ * their own X account (found by `pickStarAccount`, or set by hand in STAR_HANDLES), never others'
+ * posts that use the name. Nothing about the person is written beyond what the data shows.
+ */
+export const STAR_NAMES = [
+  "Lana Rhoades",
+  "Abella Danger",
+  "Mia Malkova",
+  "Angela White",
+  "Mia Khalifa",
+  "Eva Elfie",
+  "Sophie Rain",
+  "Sweetie Fox",
+  "Blake Blossom",
+  "Violet Myers",
+  "Autumn Falls",
+  "Emily Willis",
+  "Brandi Love",
+  "Valentina Nappi",
+  "Kendra Lust",
+  "Nicole Aniston",
+  "Adriana Chechik",
+  "Chloe Cherry",
+  "Gianna Dior",
+  "Sasha Grey",
+  "Alexis Texas",
+  "Carter Cruise",
+  "Kali Roses",
+  "Riley Reid",
+  "Lena Paul",
+  "Jane Wilde",
+  "Dillon Harper",
+  "Elsa Jean",
+  "Jenna Sativa",
+  "Lexi Luna",
+  "Piper Perri",
+  "Jillian Janson",
+  "Gina Valentina",
+  "Evelyn Claire",
+  "Martina Smeraldi",
+  "Kylie Quinn",
+  "Jessa Rhodes",
+  "Anya Olsen",
+  "Skylar Vox",
+  "Emma Hix",
+  "Alina Lopez",
+  "Ashley Lane",
+  "Jasmine Sherni",
+  "Charlotte Sins",
+  "Haley Reed",
+  "Serena Santos",
+  "Skye Blue",
+  "Rachael Cavalli",
+  "Maya Woulfe",
+  "Paige Owens",
+  "Jewelz Blu",
+  "Hazel Moore",
+  "Alyx Star",
+  "Mia Kay",
+  "Amber Rain",
+  "Chloe Temple",
+  "Lexi Lore",
+  "Natalie Knight",
+  "Holly Day",
+  "Sera Ryder",
+  "Chloe Surreal",
+  "Vanna Bardot",
+  "Mona Azar",
+  "Kyler Quinn",
+  "Penelope Kay",
+  "Lacy Lennon",
+  "Kristen Scott",
+  "Slimthick Vic",
+  "Eliza Ibarra",
+  "Milly Marks",
+  "Izzy Lush",
+  "Scarlett Hampton",
+  "Codi Vore",
+  "Brooklyn Gray",
+  "Cecelia Taylor",
+  "Aria Banks",
+  "Leana Lovings",
+  "Summer Col",
+  "Ivy Lebelle",
+  "Penny Barber",
+  "Reagan Foxx",
+  "Aaliyah Hadid",
+  "Indica Monroe",
+  "Jade Nile",
+  "Carmen Caliente",
+  "Jenna Foxx",
+  "Melissa Moore",
+  "Alexa Grace",
+  "Layla London",
+  "Brooke Haze",
+  "Violet Gems",
+  "Lauren Phillips",
+  "Sophia Leone",
+  "Tiny Texie",
+  "Bishoujo Mom",
+] as const;
+
+export type Star = { slug: string; name: string };
+
+/** "Lana Rhoades" → "lana-rhoades". */
+export function starSlug(name: string): string {
+  return name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export const STARS: Star[] = STAR_NAMES.map((name) => ({ slug: starSlug(name), name }));
+
+export function starBySlug(slug: string): Star | null {
+  return STARS.find((s) => s.slug === slug) ?? null;
+}
+
+/**
+ * Accounts set by hand, by slug: an X handle (used instead of the lookup), or null to never make
+ * a page for that performer (for example when the lookup found the wrong account).
+ */
+export const STAR_HANDLES: Record<string, string | null> = {};
+
+/** A performer's own account has at least this many followers (fan and copy accounts rarely do). */
+export const STAR_MIN_FOLLOWERS = 20_000;
+/** A performer page is indexed from this many search-safe videos up. */
+export const STAR_MIN_VIDEOS = 3;
+
+const squash = (s: string) =>
+  s
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+
+/** Words in a name or bio that mark an account as someone else's (a fan page, a parody…). */
+const NOT_THEM =
+  /\b(fans?|fanpage|fan ?account|parody|tribute|updates|daily|archive|leaks?|clips|best of|not affiliated|unofficial)\b/i;
+
+export type XUser = {
+  name?: unknown;
+  screen_name?: unknown;
+  userName?: unknown;
+  description?: unknown;
+  followers_count?: unknown;
+  followers?: unknown;
+  isBlueVerified?: unknown;
+  verified?: unknown;
+};
+
+/**
+ * The performer's own account among X's people results for their name: the full name in the
+ * display name or the handle, at least STAR_MIN_FOLLOWERS followers, nothing saying it is a fan or
+ * parody account; verified first, then the most followed. Null when no account passes.
+ */
+export function pickStarAccount(
+  users: XUser[],
+  star: Star,
+): { handle: string; followers: number } | null {
+  const want = squash(star.name);
+  const ok = users
+    .map((u) => {
+      const handle = String(u.screen_name ?? u.userName ?? "");
+      const name = String(u.name ?? "");
+      const bio = String(u.description ?? "");
+      const followers = Number(u.followers_count ?? u.followers ?? 0) || 0;
+      const verified = u.isBlueVerified === true || u.verified === true;
+      return { handle, name, bio, followers, verified };
+    })
+    .filter(
+      (u) =>
+        /^[A-Za-z0-9_]{1,15}$/.test(u.handle) &&
+        (squash(u.name).includes(want) || squash(u.handle).includes(want)) &&
+        u.followers >= STAR_MIN_FOLLOWERS &&
+        !NOT_THEM.test(`${u.name} ${u.handle} ${u.bio}`),
+    )
+    .sort((a, b) => Number(b.verified) - Number(a.verified) || b.followers - a.followers);
+  const best = ok[0];
+  return best ? { handle: best.handle, followers: best.followers } : null;
+}

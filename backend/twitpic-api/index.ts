@@ -132,6 +132,12 @@ import {
   videoFeatures,
   notRepeatsOf,
   kindAffinity,
+  STARS,
+  STAR_HANDLES,
+  STAR_MIN_VIDEOS,
+  pickStarAccount,
+  starBySlug,
+  type Star,
   segmentAffinity,
   segmentOf,
   segmentWhere,
@@ -3445,6 +3451,21 @@ async function seo(p: URLSearchParams): Promise<Response> {
     const body = await cached("seo|sitemap", 60 * 60_000, 24 * 60 * 60_000, seoSitemap);
     return json(body, 200, 3600);
   }
+  if (kind === "star") {
+    const star = starBySlug(p.get("slug") ?? "");
+    if (!star) return json({ error: "Unknown performer" }, 404);
+    // all=1: every video of the account (18+ included), for the app to show by the viewer's
+    // settings after the page loads. Without it, only search-safe ones: what search engines read.
+    const all = p.get("all") === "1";
+    const body = await cached(`seo|star|${star.slug}|${all}`, SEO_FRESH_MS, SEO_STALE_MS, () =>
+      starPage(star, all),
+    );
+    return json(body, 200, 600);
+  }
+  if (kind === "stars") {
+    const body = await cached("seo|stars", SEO_FRESH_MS, SEO_STALE_MS, starsIndex);
+    return json({ stars: body }, 200, 600);
+  }
   return json({ error: "Unknown kind" }, 400);
 }
 
@@ -3488,6 +3509,9 @@ async function seoSitemap() {
       .map(([h]) => h),
     topics: SEO_TOPICS.filter((t) => (perTag.get(t.tag) ?? 0) >= 4).map((t) => t.slug),
     weeks: weeksWithVideos(ok.map((r) => r.tweeted_at)),
+    stars: (await starsIndex().catch(() => []))
+      .filter((s) => s.videos >= STAR_MIN_VIDEOS)
+      .map((s) => s.slug),
     trends: (await trendsWithVideos())
       .filter((t) => t.videos >= TREND_MIN_VIDEOS)
       .map((t) => t.slug),
@@ -3678,6 +3702,143 @@ async function trendsIndex() {
     today: all.filter((t) => today.has(t.slug)),
     past: all.filter((t) => !today.has(t.slug) && t.videos >= TREND_MIN_VIDEOS).slice(0, 300),
   };
+}
+
+// ---------- performer pages (only their own X accounts' posts) ----------
+
+/** star:<slug> holds the performer's own handle ([] when none passed), fetched_at when last read. */
+const starKey = (slug: string) => `star:${slug}`;
+const STAR_LOCK = "stars:lock";
+/** Each performer's account is found once and re-read this often, a few per step. */
+const STAR_REFRESH_H = 24;
+/** After a failed lookup (no credits, X down) the performer is tried again after about this long. */
+const STAR_RETRY_H = 1;
+const STARS_PER_STEP = 2;
+
+/** A few performers whose account is due: find it (once), then read its latest posts. */
+async function starStep(): Promise<void> {
+  const lim = await getLimits();
+  if (!API_KEY || lim.paused || (await creditsToday()) >= lim.dailyCreditCap) return;
+  if (!(await claim(STAR_LOCK, 5))) return;
+  const r = await db(
+    "twitpic_fetches?select=fetch_key,fetched_at&fetch_key=like.star:*&limit=1000",
+  );
+  const last = new Map<string, number>();
+  if (r.ok) {
+    for (const f of (await r.json()) as { fetch_key: string; fetched_at: string }[]) {
+      last.set(f.fetch_key.slice("star:".length), Date.parse(f.fetched_at));
+    }
+  }
+  const now = Date.now();
+  const due = STARS.filter((s) => STAR_HANDLES[s.slug] !== null)
+    .filter((s) => now - (last.get(s.slug) ?? 0) > STAR_REFRESH_H * 3_600_000)
+    .sort((a, b) => (last.get(a.slug) ?? 0) - (last.get(b.slug) ?? 0))
+    .slice(0, STARS_PER_STEP);
+  for (const star of due) await refreshStar(star).catch((e) => console.error("star", star.slug, e));
+}
+
+async function refreshStar(star: Star): Promise<void> {
+  const deadline = Date.now() + 25_000;
+  const key = starKey(star.slug);
+  const prev = (await getFetch(key))?.tweet_ids ?? [];
+  const retryLater = () =>
+    saveFetchIds(
+      key,
+      prev,
+      new Date(Date.now() - (STAR_REFRESH_H - STAR_RETRY_H) * 3_600_000).toISOString(),
+    );
+  let handle: string | null = STAR_HANDLES[star.slug] ?? prev[0] ?? null;
+  if (!handle) {
+    const people = await twitterGet(
+      "/twitter/user/search",
+      { query: star.name, cursor: "" },
+      deadline,
+    );
+    if (!people) return retryLater();
+    const users: J[] = Array.isArray(people?.users) ? people.users : [];
+    await addCredits(creditsFor(users.length));
+    handle = pickStarAccount(users, star)?.handle ?? null;
+  }
+  if (!handle) {
+    // No account passed: no page. Looked for again after STAR_REFRESH_H.
+    await saveFetchIds(key, [], new Date().toISOString());
+    console.log(`star ${star.slug}: no account found`);
+    return;
+  }
+  const body = await twitterGet(
+    "/twitter/user/last_tweets",
+    { userName: handle, cursor: "" },
+    deadline,
+  );
+  if (!body) return retryLater();
+  const tweets: J[] = Array.isArray(body?.tweets)
+    ? body.tweets
+    : Array.isArray(body?.data?.tweets)
+      ? body.data.tweets
+      : [];
+  await addCredits(creditsFor(tweets.length));
+  // Their own posts only: a repost shows someone else's video.
+  const own = handle.toLowerCase();
+  const videos = parseSearchPage({ tweets }).videos.filter(
+    (v) => v.author.handle.toLowerCase() === own,
+  );
+  await upsertVideos(videos, false);
+  await saveFetchIds(key, [handle], new Date().toISOString());
+  for (const k of [...memo.keys()]) if (k.startsWith("seo|star")) memo.delete(k);
+  console.log(`star ${star.slug}: @${handle}, ${videos.length} videos`);
+}
+
+/** The performer's handle: set by hand, or the account the lookup found; null for none (yet). */
+async function starHandle(star: Star): Promise<string | null> {
+  const set = STAR_HANDLES[star.slug];
+  if (set !== undefined) return set;
+  return (await getFetch(starKey(star.slug)))?.tweet_ids[0] ?? null;
+}
+
+/** A performer's page: their account and its videos, most liked first (search-safe unless `all`). */
+async function starPage(star: Star, all: boolean) {
+  const handle = await starHandle(star);
+  const videos = handle
+    ? (
+        await loadRows(
+          `select=*&author_handle=ilike.${handle}&order=like_count.desc&limit=${all ? 200 : 120}`,
+        )
+      )
+        // ilike reads _ as any character: keep only this exact handle.
+        .filter(
+          (v) => v.author.handle.toLowerCase() === handle.toLowerCase() && (all || seoSafe(v)),
+        )
+        .slice(0, all ? 200 : 60)
+    : [];
+  return { star: { ...star, handle }, videos };
+}
+
+/** Every performer with an account, and how many search-safe videos of theirs are stored. */
+async function starsIndex(): Promise<(Star & { handle: string; videos: number })[]> {
+  const r = await db("twitpic_fetches?select=fetch_key,tweet_ids&fetch_key=like.star:*&limit=1000");
+  const found = new Map<string, string>();
+  if (r.ok) {
+    for (const f of (await r.json()) as { fetch_key: string; tweet_ids: string[] }[]) {
+      if (f.tweet_ids[0]) found.set(f.fetch_key.slice("star:".length), f.tweet_ids[0]);
+    }
+  }
+  const withHandle = STARS.flatMap((s) => {
+    const set = STAR_HANDLES[s.slug];
+    const handle = set === undefined ? found.get(s.slug) : set;
+    return handle ? [{ ...s, handle }] : [];
+  });
+  if (!withHandle.length) return [];
+  const counts = new Map<string, number>();
+  const rows = await loadRows(
+    `select=*&author_handle=ilike(any).{${withHandle.map((s) => s.handle).join(",")}}` +
+      "&sensitive=is.false&adult=not.is.true&limit=5000",
+  ).catch(() => [] as Video[]);
+  for (const v of rows) {
+    if (!seoSafe(v)) continue;
+    const h = v.author.handle.toLowerCase();
+    counts.set(h, (counts.get(h) ?? 0) + 1);
+  }
+  return withHandle.map((s) => ({ ...s, videos: counts.get(s.handle.toLowerCase()) ?? 0 }));
 }
 
 /** One trend's page: the trend, its news and its safe X videos, most liked first. */
@@ -3872,6 +4033,7 @@ Deno.serve(async (req) => {
         return await ogImage(p);
       case "seo":
         background(trendStep().catch((e) => console.error("gtrends", e)));
+        background(starStep().catch((e) => console.error("stars", e)));
         return await seo(p);
       case "topics":
         return await topics();

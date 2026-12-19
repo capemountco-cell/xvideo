@@ -8,8 +8,13 @@ export {
   seoIndexable,
   seoTopic,
   seoHandle,
+  STARS,
+  STAR_MIN_VIDEOS,
+  starBySlug,
 } from "../../../backend/twitpic-api/parse.ts";
 export type { SeoTopic };
+export type { Star } from "../../../backend/twitpic-api/parse.ts";
+import type { Star } from "../../../backend/twitpic-api/parse.ts";
 
 /** The one address search engines should list; every other host points (or redirects) here. */
 export const SITE = "https://xvideo.it.com";
@@ -174,7 +179,37 @@ export type SitemapData = {
   topics: string[];
   trends?: string[];
   weeks?: string[];
+  stars?: string[];
 };
+
+export type StarPage = { star: Star & { handle: string | null }; videos: Video[] };
+
+/**
+ * A performer's page: their own X account and its videos. `all` adds the 18+ ones, for the app to
+ * show by the viewer's settings; without it, only what search engines may see. Null: unknown.
+ */
+export async function fetchStar(slug: string, all = false): Promise<StarPage | null> {
+  const u = new URL(API_BASE);
+  u.searchParams.set("action", "seo");
+  u.searchParams.set("kind", "star");
+  u.searchParams.set("slug", slug);
+  if (all) u.searchParams.set("all", "1");
+  const res = await fetch(u.toString(), { signal: AbortSignal.timeout(8000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as StarPage;
+}
+
+/** Performers whose account was found, with how many search-safe videos each has. */
+export async function fetchStars(): Promise<(Star & { handle: string; videos: number })[]> {
+  const u = new URL(API_BASE);
+  u.searchParams.set("action", "seo");
+  u.searchParams.set("kind", "stars");
+  return (
+    (await getJSON<{ stars?: (Star & { handle: string; videos: number })[] }>(u.toString()))
+      .stars ?? []
+  );
+}
 
 /** Weeks with a top-10 article, newest first (Mondays, YYYY-MM-DD). */
 export async function fetchWeeks(): Promise<string[]> {

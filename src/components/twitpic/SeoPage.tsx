@@ -55,7 +55,7 @@ export function SeoPage({
   );
 }
 
-function SeoTile({ video: v, rank }: { video: Video; rank: number }) {
+export function SeoTile({ video: v, rank }: { video: Video; rank: number }) {
   const text = plainText(v);
   return (
     <article>
@@ -112,6 +112,14 @@ export function Explore() {
             className="inline-flex min-h-10 items-center rounded-full bg-surface px-4 text-[14px] font-semibold hover:bg-secondary"
           >
             Trending searches
+          </Link>
+        </li>
+        <li>
+          <Link
+            to="/stars"
+            className="inline-flex min-h-10 items-center rounded-full bg-surface px-4 text-[14px] font-semibold hover:bg-secondary"
+          >
+            Performers
           </Link>
         </li>
         <li>

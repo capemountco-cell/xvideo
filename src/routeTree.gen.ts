@@ -20,6 +20,8 @@ import { Route as ArticlesIndexRouteImport } from './routes/articles/index'
 import { Route as ArticlesWeekRouteImport } from './routes/articles/$week'
 import { Route as CreatorHandleRouteImport } from './routes/creator/$handle'
 import { Route as SCodeRouteImport } from './routes/s/$code'
+import { Route as StarSlugRouteImport } from './routes/star/$slug'
+import { Route as StarsIndexRouteImport } from './routes/stars/index'
 import { Route as TopicSlugRouteImport } from './routes/topic/$slug'
 import { Route as TrendingIndexRouteImport } from './routes/trending/index'
 import { Route as TrendingPeriodRouteImport } from './routes/trending/$period'
@@ -82,6 +84,16 @@ const SCodeRoute = SCodeRouteImport.update({
   path: '/s/$code',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StarSlugRoute = StarSlugRouteImport.update({
+  id: '/star/$slug',
+  path: '/star/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StarsIndexRoute = StarsIndexRouteImport.update({
+  id: '/stars/',
+  path: '/stars/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TopicSlugRoute = TopicSlugRouteImport.update({
   id: '/topic/$slug',
   path: '/topic/$slug',
@@ -124,11 +136,13 @@ export interface FileRoutesByFullPath {
   '/articles/$week': typeof ArticlesWeekRoute
   '/creator/$handle': typeof CreatorHandleRoute
   '/s/$code': typeof SCodeRoute
+  '/star/$slug': typeof StarSlugRoute
   '/topic/$slug': typeof TopicSlugRoute
   '/trending/$period': typeof TrendingPeriodRoute
   '/trends/$slug': typeof TrendsSlugRoute
   '/v/$id': typeof VIdRoute
   '/articles/': typeof ArticlesIndexRoute
+  '/stars/': typeof StarsIndexRoute
   '/trending/': typeof TrendingIndexRoute
   '/trends/': typeof TrendsIndexRoute
 }
@@ -143,11 +157,13 @@ export interface FileRoutesByTo {
   '/articles/$week': typeof ArticlesWeekRoute
   '/creator/$handle': typeof CreatorHandleRoute
   '/s/$code': typeof SCodeRoute
+  '/star/$slug': typeof StarSlugRoute
   '/topic/$slug': typeof TopicSlugRoute
   '/trending/$period': typeof TrendingPeriodRoute
   '/trends/$slug': typeof TrendsSlugRoute
   '/v/$id': typeof VIdRoute
   '/articles': typeof ArticlesIndexRoute
+  '/stars': typeof StarsIndexRoute
   '/trending': typeof TrendingIndexRoute
   '/trends': typeof TrendsIndexRoute
 }
@@ -163,11 +179,13 @@ export interface FileRoutesById {
   '/articles/$week': typeof ArticlesWeekRoute
   '/creator/$handle': typeof CreatorHandleRoute
   '/s/$code': typeof SCodeRoute
+  '/star/$slug': typeof StarSlugRoute
   '/topic/$slug': typeof TopicSlugRoute
   '/trending/$period': typeof TrendingPeriodRoute
   '/trends/$slug': typeof TrendsSlugRoute
   '/v/$id': typeof VIdRoute
   '/articles/': typeof ArticlesIndexRoute
+  '/stars/': typeof StarsIndexRoute
   '/trending/': typeof TrendingIndexRoute
   '/trends/': typeof TrendsIndexRoute
 }
@@ -184,11 +202,13 @@ export interface FileRouteTypes {
     | '/articles/$week'
     | '/creator/$handle'
     | '/s/$code'
+    | '/star/$slug'
     | '/topic/$slug'
     | '/trending/$period'
     | '/trends/$slug'
     | '/v/$id'
     | '/articles/'
+    | '/stars/'
     | '/trending/'
     | '/trends/'
   fileRoutesByTo: FileRoutesByTo
@@ -203,11 +223,13 @@ export interface FileRouteTypes {
     | '/articles/$week'
     | '/creator/$handle'
     | '/s/$code'
+    | '/star/$slug'
     | '/topic/$slug'
     | '/trending/$period'
     | '/trends/$slug'
     | '/v/$id'
     | '/articles'
+    | '/stars'
     | '/trending'
     | '/trends'
   id:
@@ -222,11 +244,13 @@ export interface FileRouteTypes {
     | '/articles/$week'
     | '/creator/$handle'
     | '/s/$code'
+    | '/star/$slug'
     | '/topic/$slug'
     | '/trending/$period'
     | '/trends/$slug'
     | '/v/$id'
     | '/articles/'
+    | '/stars/'
     | '/trending/'
     | '/trends/'
   fileRoutesById: FileRoutesById
@@ -242,11 +266,13 @@ export interface RootRouteChildren {
   ArticlesWeekRoute: typeof ArticlesWeekRoute
   CreatorHandleRoute: typeof CreatorHandleRoute
   SCodeRoute: typeof SCodeRoute
+  StarSlugRoute: typeof StarSlugRoute
   TopicSlugRoute: typeof TopicSlugRoute
   TrendingPeriodRoute: typeof TrendingPeriodRoute
   TrendsSlugRoute: typeof TrendsSlugRoute
   VIdRoute: typeof VIdRoute
   ArticlesIndexRoute: typeof ArticlesIndexRoute
+  StarsIndexRoute: typeof StarsIndexRoute
   TrendingIndexRoute: typeof TrendingIndexRoute
   TrendsIndexRoute: typeof TrendsIndexRoute
 }
@@ -330,6 +356,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SCodeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/star/$slug': {
+      id: '/star/$slug'
+      path: '/star/$slug'
+      fullPath: '/star/$slug'
+      preLoaderRoute: typeof StarSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stars/': {
+      id: '/stars/'
+      path: '/stars'
+      fullPath: '/stars/'
+      preLoaderRoute: typeof StarsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/topic/$slug': {
       id: '/topic/$slug'
       path: '/topic/$slug'
@@ -386,11 +426,13 @@ const rootRouteChildren: RootRouteChildren = {
   ArticlesWeekRoute: ArticlesWeekRoute,
   CreatorHandleRoute: CreatorHandleRoute,
   SCodeRoute: SCodeRoute,
+  StarSlugRoute: StarSlugRoute,
   TopicSlugRoute: TopicSlugRoute,
   TrendingPeriodRoute: TrendingPeriodRoute,
   TrendsSlugRoute: TrendsSlugRoute,
   VIdRoute: VIdRoute,
   ArticlesIndexRoute: ArticlesIndexRoute,
+  StarsIndexRoute: StarsIndexRoute,
   TrendingIndexRoute: TrendingIndexRoute,
   TrendsIndexRoute: TrendsIndexRoute,
 }
