@@ -3546,8 +3546,11 @@ async function seoSitemap() {
     rows.push(...page);
     if (page.length < 1000) break;
   }
+  // The same rules the pages use for their robots tag, so nothing listed here is a noindex page:
+  // an account removed after a copyright notice has no pages at all (its videos answer 404).
   const ok = rows.filter(
     (r) =>
+      !isRemovedHandle(r.author_handle) &&
       (r.adult_score ?? 0) < SUGGESTIVE_SCORE &&
       !(r.visual_tags ?? []).some((t) => SEO_BLOCKED_TAGS.has(t)),
   );
