@@ -1,4 +1,4 @@
-// twitpic: pure helpers for turning TwitterAPI.io search results into feed videos.
+// twitpic: pure helpers for turning X search results (GetXAPI or TwitterAPI.io) into feed videos.
 // No I/O here so they can be unit-tested with Vitest (src/test/backend-parse.test.ts).
 
 export type Video = {
@@ -673,9 +673,46 @@ export function findPack(packs: Pack[], id: unknown): Pack | null {
   return packs.find((p) => p.id === id) ?? null;
 }
 
-/** TwitterAPI.io bills 15 credits per tweet returned, with a 15-credit minimum per call. */
-export function creditsFor(tweets: number): number {
+/** The X data API the server reads from: GetXAPI when its key is set, else TwitterAPI.io. */
+export type Provider = "getxapi" | "twitterapi.io";
+
+/**
+ * Credits one call costs, in the admin center's unit ($1 = 100,000 credits). TwitterAPI.io bills 15
+ * credits per tweet returned, with a 15-credit minimum per call. GetXAPI bills $0.001 per call
+ * whatever it returns, which is 100 credits.
+ */
+export function creditsFor(tweets: number, provider: Provider = "twitterapi.io"): number {
+  if (provider === "getxapi") return 100;
   return Math.max(15, 15 * Math.max(0, Math.floor(tweets)));
+}
+
+/**
+ * One read, written in TwitterAPI.io's paths and parameter names, as the request the provider
+ * takes. GetXAPI names the search text q and the ranking product, and reads timelines by userId or
+ * userName from one path. An empty cursor is left out.
+ */
+export function providerRequest(
+  provider: Provider,
+  path: string,
+  params: Record<string, string>,
+  key: string,
+): { url: URL; headers: Record<string, string> } {
+  if (provider === "twitterapi.io") {
+    const url = new URL(`https://api.twitterapi.io${path}`);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    return { url, headers: { "X-API-Key": key } };
+  }
+  const rename: Record<string, string> = { query: "q", queryType: "product" };
+  const paths: Record<string, string> = {
+    "/twitter/user/tweet_timeline": "/twitter/user/tweets",
+    "/twitter/user/last_tweets": "/twitter/user/tweets",
+  };
+  const url = new URL(`https://api.getxapi.com${paths[path] ?? path}`);
+  for (const [k, v] of Object.entries(params)) {
+    if (k === "cursor" && !v) continue;
+    url.searchParams.set(rename[k] ?? k, v);
+  }
+  return { url, headers: { Authorization: `Bearer ${key}` } };
 }
 
 /** Web origins Stripe may send buyers back to: Lovable hosting, local dev, or ones listed in `extra`. */
@@ -1013,7 +1050,10 @@ function mediaList(t: J): J[] {
 export function extractVideo(t: J): Video["video"] | null {
   for (const m of mediaList(t)) {
     if (m?.type !== "video" && m?.type !== "animated_gif") continue;
-    const url = bestVariant(m?.video_info?.variants ?? m?.videoInfo?.variants ?? m?.variants ?? []);
+    // GetXAPI gives a single MP4 as video_url instead of the variants list.
+    const url =
+      bestVariant(m?.video_info?.variants ?? m?.videoInfo?.variants ?? m?.variants ?? []) ??
+      (/\.mp4(\?|$)/i.test(str(m?.video_url) ?? "") ? httpsURL(m.video_url) : null);
     if (!url) continue;
     const ar = m?.video_info?.aspect_ratio;
     const w =
@@ -1023,7 +1063,12 @@ export function extractVideo(t: J): Video["video"] | null {
       null;
     return {
       url,
-      poster: httpsURL(m?.media_url_https ?? m?.media_url ?? m?.thumbnail),
+      poster: httpsURL(
+        m?.media_url_https ??
+          m?.media_url ??
+          m?.thumbnail ??
+          (/^https:\/\/pbs\.twimg\.com\//.test(str(m?.url) ?? "") ? m.url : null),
+      ),
       durationMs: num(m?.video_info?.duration_millis ?? m?.duration_millis) || null,
       width: w,
       height: h,
@@ -1097,7 +1142,9 @@ export function parseSearchPage(body: J): {
     if (v) videos.push(v);
     else missing.push(t);
   }
-  const nextCursor = body?.has_next_page && str(body?.next_cursor) ? body.next_cursor : null;
+  // TwitterAPI.io says has_next_page, GetXAPI has_more.
+  const more = body?.has_next_page ?? body?.has_more;
+  const nextCursor = more && str(body?.next_cursor) ? body.next_cursor : null;
   return { videos, missing, nextCursor };
 }
 

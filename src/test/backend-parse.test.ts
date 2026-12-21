@@ -29,6 +29,7 @@ import {
   DEFAULT_LIMITS,
   parseLimits,
   creditsFor,
+  providerRequest,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -276,6 +277,10 @@ describe("coins and credit guard", () => {
     expect(creditsFor(0)).toBe(15);
     expect(creditsFor(3)).toBe(45);
     expect(creditsFor(20)).toBe(300);
+  });
+  it("bills GetXAPI a flat 100 credits ($0.001) per call", () => {
+    expect(creditsFor(0, "getxapi")).toBe(100);
+    expect(creditsFor(20, "getxapi")).toBe(100);
   });
   it("defaults: near real-time refreshes, 100 free searches, coin prices", () => {
     expect(DEFAULT_LIMITS.ranges.live.refreshMin).toBe(10);
@@ -1056,5 +1061,75 @@ describe("people named by a search", () => {
     ]);
     expect(namesSearch(users[2]!, "honey sasha")).toBe(true);
     expect(namesSearch(users[0]!, "honey sasha")).toBe(false);
+  });
+});
+
+describe("GetXAPI provider", () => {
+  it("maps TwitterAPI.io requests to GetXAPI paths, names and auth", () => {
+    const r = providerRequest(
+      "getxapi",
+      "/twitter/tweet/advanced_search",
+      { query: "cats filter:videos", queryType: "Top", cursor: "" },
+      "k",
+    );
+    expect(r.url.origin + r.url.pathname).toBe(
+      "https://api.getxapi.com/twitter/tweet/advanced_search",
+    );
+    expect(r.url.searchParams.get("q")).toBe("cats filter:videos");
+    expect(r.url.searchParams.get("product")).toBe("Top");
+    expect(r.url.searchParams.has("cursor")).toBe(false);
+    expect(r.headers).toEqual({ Authorization: "Bearer k" });
+    const t = providerRequest(
+      "getxapi",
+      "/twitter/user/last_tweets",
+      { userName: "a", cursor: "c" },
+      "k",
+    );
+    expect(t.url.pathname).toBe("/twitter/user/tweets");
+    expect(t.url.searchParams.get("userName")).toBe("a");
+    expect(t.url.searchParams.get("cursor")).toBe("c");
+    expect(
+      providerRequest("getxapi", "/twitter/user/tweet_timeline", { userId: "1" }, "k").url.pathname,
+    ).toBe("/twitter/user/tweets");
+  });
+  it("keeps TwitterAPI.io requests as they were", () => {
+    const r = providerRequest(
+      "twitterapi.io",
+      "/twitter/user/search",
+      { query: "x", cursor: "" },
+      "k",
+    );
+    expect(r.url.toString()).toBe("https://api.twitterapi.io/twitter/user/search?query=x&cursor=");
+    expect(r.headers).toEqual({ "X-API-Key": "k" });
+  });
+  it("reads GetXAPI tweets: video_url media and has_more paging", () => {
+    const page = parseSearchPage({
+      has_more: true,
+      next_cursor: "n1",
+      tweets: [
+        {
+          id: "123",
+          text: "hi https://t.co/x1",
+          createdAt: "Sun Jan 25 13:05:46 +0000 2026",
+          likeCount: 5,
+          viewCount: 50,
+          author: { userName: "bob", name: "Bob", isBlueVerified: true },
+          media: [
+            {
+              type: "video",
+              url: "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg",
+              video_url: "https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/a.mp4?tag=12",
+            },
+          ],
+        },
+      ],
+    });
+    expect(page.nextCursor).toBe("n1");
+    expect(page.videos).toHaveLength(1);
+    const v = page.videos[0]!;
+    expect(v.video.url).toContain("video.twimg.com");
+    expect(v.video.poster).toContain("pbs.twimg.com");
+    expect(v.author.handle).toBe("bob");
+    expect(v.stats.views).toBe(50);
   });
 });
