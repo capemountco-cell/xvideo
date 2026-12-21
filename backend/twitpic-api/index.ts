@@ -27,10 +27,11 @@
 //   With header X-Admin-Token: admin_stats {"days"} · admin_limits {"limits"} · admin_refresh {"range"}
 //   · admin_grant {"device","coins"} · admin_change {"password","pin","newPassword","newPin"} · admin_logout
 //
-// Trending windows are pulled from TwitterAPI.io (advanced search, native videos only) once a day, or
-// when a viewer pays for a refresh, cached in public.twitpic_videos and served from there. Spending is
-// capped at the admin-set daily TwitterAPI.io credit cap. The TwitterAPI.io and Stripe keys
-// (TWITTERAPI_IO_KEY, STRIPE_SECRET_KEY) stay in this function's secrets and never reach a device.
+// Trending windows are pulled from GetXAPI (or TwitterAPI.io while GETXAPI_KEY is unset; advanced
+// search, native videos only) once a day, or when a viewer pays for a refresh, cached in
+// public.twitpic_videos and served from there. Spending is capped at the admin-set daily credit cap.
+// The X data and Stripe keys (GETXAPI_KEY or TWITTERAPI_IO_KEY, STRIPE_SECRET_KEY) stay in this
+// function's secrets and never reach a device.
 // Sensitive videos are checked for 18+ adult content by OpenAI's free moderation model, judged on
 // the poster (the caption only supports it), once each (XVIDEO_OPENAI_API_KEY, this app's own key); the answer
 // is stored in twitpic_videos.adult.
@@ -38,6 +39,8 @@ import {
   DEFAULT_LIMITS,
   parseLimits,
   creditsFor,
+  providerRequest,
+  type Provider,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -165,8 +168,13 @@ import jpeg from "npm:jpeg-js@0.4.4";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const API_KEY = Deno.env.get("TWITTERAPI_IO_KEY") ?? "";
-const API = "https://api.twitterapi.io/twitter/tweet/advanced_search";
+// X data comes from GetXAPI when GETXAPI_KEY is set, else from TwitterAPI.io (TWITTERAPI_IO_KEY).
+const GETXAPI_KEY = Deno.env.get("GETXAPI_KEY") ?? "";
+const PROVIDER: Provider = GETXAPI_KEY ? "getxapi" : "twitterapi.io";
+const PROVIDER_NAME = PROVIDER === "getxapi" ? "GetXAPI" : "TwitterAPI.io";
+const API_KEY = GETXAPI_KEY || (Deno.env.get("TWITTERAPI_IO_KEY") ?? "");
+/** Credits one call to the current provider costs, given how many items it returned. */
+const credits = (items: number) => creditsFor(items, PROVIDER);
 const STRIPE_KEY = Deno.env.get("STRIPE_SECRET_KEY") ?? "";
 const EXTRA_ORIGINS = (Deno.env.get("TWITPIC_SITE_ORIGINS") ?? "")
   .split(",")
@@ -293,7 +301,7 @@ function cached<T>(
   return reload();
 }
 
-// ---------- TwitterAPI.io ----------
+// ---------- X data (GetXAPI or TwitterAPI.io) ----------
 
 /** A search may read this many times its page setting when it has to dig back in time. */
 const DIG_FACTOR = 3;
@@ -325,7 +333,7 @@ async function searchTwitter(
   /** Searches dig back in time when X runs out of pages; the feed's dated windows don't. */
   dig = false,
 ): Promise<Video[]> {
-  if (!API_KEY) throw new Error("TWITTERAPI_IO_KEY is not set");
+  if (!API_KEY) throw new Error("GETXAPI_KEY (or TWITTERAPI_IO_KEY) is not set");
   const all = new Map<string, Video>();
   let cursor = "";
   // X hands out only a few pages per search (often one or two), then says there are no more though
@@ -341,12 +349,15 @@ async function searchTwitter(
       if (p === 0) throw new BudgetError();
       break;
     }
-    const u = new URL(API);
-    u.searchParams.set("query", ask);
-    u.searchParams.set("queryType", queryType);
-    u.searchParams.set("cursor", cursor);
+    const { url: u, headers } = providerRequest(
+      PROVIDER,
+      "/twitter/tweet/advanced_search",
+      { query: ask, queryType, cursor },
+      API_KEY,
+    );
     let res: Response | null = null;
-    // TwitterAPI.io answers 503 ("retry in a few seconds", not charged) or 429 under load, mostly
+    // TwitterAPI.io answers 503 ("retry in a few seconds", not charged) or 429 under load, and GetXAPI
+    // 502 when X hiccups (not billed); TwitterAPI.io's mostly come
     // around :00 and :30. Retry quickly, but never past the deadline: the app is waiting.
     const delays = [0, 400, 800, 1500, 2500, 3500, 4500];
     for (let attempt = 0; attempt < delays.length; attempt++) {
@@ -355,7 +366,7 @@ async function searchTwitter(
       if (wait) await new Promise((r) => setTimeout(r, wait));
       try {
         res = await fetch(u, {
-          headers: { "X-API-Key": API_KEY },
+          headers,
           signal: AbortSignal.timeout(Math.min(15000, deadline - Date.now())),
         });
       } catch (e) {
@@ -368,11 +379,11 @@ async function searchTwitter(
     }
     if (!res || !res.ok) {
       const msg = res ? `${res.status} ${(await res.text()).slice(0, 200)}` : "no response";
-      if (p === 0) throw new Error(`TwitterAPI.io: ${msg}`);
+      if (p === 0) throw new Error(`${PROVIDER_NAME}: ${msg}`);
       break;
     }
     const body = await res.json();
-    await addCredits(creditsFor(Array.isArray(body?.tweets) ? body.tweets.length : 0));
+    await addCredits(credits(Array.isArray(body?.tweets) ? body.tweets.length : 0));
     const page = parseSearchPage(body);
     const before = all.size;
     for (const v of page.videos) all.set(v.id, v);
@@ -422,25 +433,25 @@ const SENSUAL_CREATOR_ACCOUNTS = 12;
 /** After the image check, the authors of passing results not read yet whose profiles are read too. */
 const PROFILE_READS = 8;
 
-/** One GET to TwitterAPI.io, retried briefly on 503/429, never past the deadline. Null on failure. */
+/** One GET to the X data provider, retried briefly on 503/429, never past the deadline. Null on failure. */
 async function twitterGet(
   path: string,
   params: Record<string, string>,
   deadline: number,
 ): Promise<J | null> {
-  const u = new URL(`https://api.twitterapi.io${path}`);
-  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  const { url: u, headers } = providerRequest(PROVIDER, path, params, API_KEY);
   for (const wait of [0, 600, 1500]) {
     if (deadline - Date.now() < wait + 1500) return null;
     if (wait) await new Promise((r) => setTimeout(r, wait));
     try {
       const res = await fetch(u, {
-        headers: { "X-API-Key": API_KEY },
+        headers,
         signal: AbortSignal.timeout(Math.min(10000, deadline - Date.now())),
       });
       if (res.ok) return (await res.json()) as J;
       await res.body?.cancel();
-      if (res.status !== 503 && res.status !== 429) return null;
+      // 502 is GetXAPI's "upstream hiccup, retry" (not billed).
+      if (res.status !== 502 && res.status !== 503 && res.status !== 429) return null;
     } catch (e) {
       console.error("twitter get", path, String(e));
     }
@@ -488,7 +499,7 @@ async function creatorVideos(
   ]);
   const most = words.length ? SENSUAL_CREATOR_ACCOUNTS : CREATOR_ACCOUNTS;
   const users: J[] = Array.isArray(people?.users) ? people.users : [];
-  if (people) await addCredits(creditsFor(users.length));
+  if (people) await addCredits(credits(users.length));
   const picks: { userId?: string; userName: string }[] = [];
   const seen = new Set<string>();
   const add = (pick: { userId?: string; userName: string }) => {
@@ -541,7 +552,7 @@ async function readTimelines(
         : Array.isArray(body?.data?.tweets)
           ? body.data.tweets
           : [];
-      if (body) await addCredits(creditsFor(tweets.length));
+      if (body) await addCredits(credits(tweets.length));
       const page = parseSearchPage({ tweets });
       if (page.videos.length) handles.add(pick.userName.toLowerCase());
       return page.videos;
@@ -561,15 +572,19 @@ async function refreshTrends(): Promise<void> {
   try {
     const lim = await getLimits();
     if (!API_KEY || lim.paused || (await creditsToday()) >= lim.dailyCreditCap) return;
-    const r = await fetch("https://api.twitterapi.io/twitter/trends?woeid=23424977&count=30", {
-      headers: { "X-API-Key": API_KEY },
-      signal: AbortSignal.timeout(15000),
-    });
+    const { url, headers } = providerRequest(
+      PROVIDER,
+      "/twitter/trends",
+      { woeid: "23424977", count: "30" },
+      API_KEY,
+    );
+    const r = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
     const body = await r.json().catch(() => null);
     const list: unknown[] = Array.isArray(body?.trends) ? body.trends : [];
-    await addCredits(creditsFor(list.length));
+    await addCredits(credits(list.length));
     const names = trendNames(list);
-    if (!r.ok || !names.length) throw new Error(`trends ${r.status} ${body?.msg ?? ""}`.trim());
+    if (!r.ok || !names.length)
+      throw new Error(`trends ${r.status} ${body?.msg ?? body?.error ?? ""}`.trim());
     await recordFetch(TRENDS_KEY, names, null, TRENDS_REFRESH_MIN);
   } catch (e) {
     console.error("trends", e);
@@ -2706,7 +2721,7 @@ async function topUpFromTaste(
         : Array.isArray(body?.tweets)
           ? body.tweets
           : [];
-      if (body) await addCredits(creditsFor(tweets.length));
+      if (body) await addCredits(credits(tweets.length));
       return parseSearchPage({ tweets }).videos;
     }),
   );
@@ -3816,7 +3831,7 @@ async function refreshStar(star: Star): Promise<void> {
     );
     if (!people) return retryLater();
     const users: J[] = Array.isArray(people?.users) ? people.users : [];
-    await addCredits(creditsFor(users.length));
+    await addCredits(credits(users.length));
     handle = pickStarAccount(users, star)?.handle ?? null;
   }
   if (!handle) {
@@ -3836,7 +3851,7 @@ async function refreshStar(star: Star): Promise<void> {
     : Array.isArray(body?.data?.tweets)
       ? body.data.tweets
       : [];
-  await addCredits(creditsFor(tweets.length));
+  await addCredits(credits(tweets.length));
   // Their own posts only: a repost shows someone else's video.
   const own = handle.toLowerCase();
   const videos = parseSearchPage({ tweets }).videos.filter(
@@ -4105,6 +4120,7 @@ Deno.serve(async (req) => {
         return json({
           ok: true,
           key: !!API_KEY,
+          provider: PROVIDER,
           moderation: !!adultKey(),
           payments: !!STRIPE_KEY,
           creditsToday: await creditsToday(),
