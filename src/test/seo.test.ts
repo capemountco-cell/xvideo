@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  webSite,
   isoDuration,
   jsonLd,
   seoHandle,
@@ -50,5 +51,14 @@ describe("seo", () => {
   it("writes durations and safe JSON-LD", () => {
     expect(isoDuration(65000)).toBe("PT1M5S");
     expect(jsonLd({ a: "</script>" }).children).not.toContain("</script>");
+  });
+});
+
+describe("site name", () => {
+  it("names the site xvideo for Google, not the domain's registrar", () => {
+    const w = webSite();
+    expect(w["@type"]).toBe("WebSite");
+    expect(w.name).toBe("xvideo");
+    expect(w.url).toBe("https://xvideo.it.com/");
   });
 });

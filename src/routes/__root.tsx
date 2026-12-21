@@ -97,6 +97,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { property: "og:title", content: "xvideo" },
       { property: "og:description", content: "Trending videos on X, ranked and refreshed live." },
       { property: "og:type", content: "website" },
+      // The site's name for link previews and Google's site name (with the home page's WebSite data).
+      { property: "og:site_name", content: "xvideo" },
+      { name: "application-name", content: "xvideo" },
       { name: "twitter:card", content: "summary_large_image" },
       // AdSense site ownership. The ad script itself loads only in safe mode (useSafeModeAds).
       { name: "google-adsense-account", content: ADSENSE_CLIENT },
