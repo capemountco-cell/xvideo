@@ -1,6 +1,6 @@
 # twitpic backend
 
-Runs on the **fillsign** Supabase project (not Lovable Cloud).
+Runs on its own **xvideo** Supabase project (not Lovable Cloud). It moved off the shared "fillsign" project in December 2026: other apps there kept the database too busy.
 
 - `twitpic-api/` — the `twitpic-api` Edge Function (Deno). Public, `verify_jwt: false`, GET only.
   - `?action=feed&range=live|24h|3d|7d&sort=trending|likes|views|latest&limit&offset&safe`
@@ -15,5 +15,5 @@ using the `GETXAPI_KEY` Edge Function secret. GetXAPI costs $0.001 a call, count
 public fxtwitter API. Each trending window is refreshed at most every 5–60 minutes (see `RANGES` in `parse.ts`),
 no matter how many people use the apps, which keeps API spend bounded.
 
-Deploy: `supabase functions deploy twitpic-api --project-ref qxicmbqqyedtggaowvrr --no-verify-jwt`
+Deploy: `supabase functions deploy twitpic-api --project-ref piyllrrzfbdzhdqnwkzd --no-verify-jwt`
 (or the Supabase MCP `deploy_edge_function` with `index.ts` + `parse.ts`).

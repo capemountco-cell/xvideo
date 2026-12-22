@@ -107,7 +107,7 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(items["offset"], "30")
         XCTAssertEqual(items["limit"], "20")
         XCTAssertNil(items["safe"])
-        XCTAssertTrue(url.absoluteString.hasPrefix("https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/twitpic-api"))
+        XCTAssertTrue(url.absoluteString.hasPrefix("https://piyllrrzfbdzhdqnwkzd.supabase.co/functions/v1/twitpic-api"))
         XCTAssertNil(items["adult"])
         let all = APIClient().feedURL(range: .live, sort: .trending, filter: ContentFilter(sensitive: .show))
         XCTAssertTrue(all.absoluteString.contains("safe=0"))
