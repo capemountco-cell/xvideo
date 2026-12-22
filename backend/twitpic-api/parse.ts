@@ -676,6 +676,72 @@ export function findPack(packs: Pack[], id: unknown): Pack | null {
 /** GetXAPI bills $0.001 per call whatever it returns: 100 credits ($1 = 100,000 credits). */
 export const CALL_CREDITS = 100;
 
+/**
+ * How long to wait before retrying a GetXAPI answer, or null if it shouldn't be retried. 429 says
+ * how long in retry_after (seconds); 502/503 are passing hiccups. Never less than `fallbackMs`,
+ * never more than 5 seconds.
+ */
+export function retryWaitMs(status: number, body: string, fallbackMs: number): number | null {
+  if (status !== 429 && status !== 502 && status !== 503) return null;
+  let after = 0;
+  try {
+    const s = Number((JSON.parse(body) as { retry_after?: unknown })?.retry_after);
+    if (Number.isFinite(s) && s > 0) after = s * 1000;
+  } catch {
+    // not JSON: use the fallback
+  }
+  return Math.min(5000, Math.max(fallbackMs, after));
+}
+
+// ---- the daily harvest (more videos for the library and search engines) ----
+
+/** Likes a harvested video needs: the same bar search engines use, so most of them are indexable. */
+export const HARVEST_MIN_FAVES = 300;
+
+/**
+ * The search for one harvest term: popular native videos only, safe for search engines, original
+ * posts (no replies or reposts), without the admin's blocked words and accounts.
+ */
+export function harvestQuery(term: string, feed: FeedConfig = DEFAULT_FEED): string | null {
+  const t = term
+    .replace(/\p{Cc}/gu, " ")
+    .replace(/["()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  if (!t) return null;
+  const phrase = t.includes(" ") ? `"${t}"` : t;
+  return `${phrase} filter:native_video min_faves:${HARVEST_MIN_FAVES} -filter:replies -filter:retweets${safetyFilter("safe")}${exclusions(feed)}`;
+}
+
+/**
+ * The day's harvest list: "q:<term>" searches (topics, X's and Google's trends) and "u:<handle>"
+ * timelines of the accounts with the most indexable videos, without repeats.
+ */
+export function harvestPlan(terms: string[], handles: string[], maxHandles: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (k: string) => {
+    const key = k.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(k);
+  };
+  for (const t of terms) {
+    const clean = t.replace(/\s+/g, " ").trim();
+    if (clean && clean.length <= 60) add(`q:${clean}`);
+  }
+  let n = 0;
+  for (const h of handles) {
+    if (n >= maxHandles) break;
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(h)) continue;
+    const before = out.length;
+    add(`u:${h}`);
+    if (out.length > before) n++;
+  }
+  return out;
+}
+
 /** A GET to GetXAPI: the address with its parameters (an empty cursor is left out) and the auth header. */
 export function getxRequest(
   path: string,
@@ -2791,7 +2857,7 @@ export function matchesSensual(v: { text: string; author: { handle: string } }, 
 // ---- search-engine pages ----
 
 /** Videos with fewer likes than this stay out of search engines: too slight to rank or to help. */
-export const SEO_MIN_LIKES = 1000;
+export const SEO_MIN_LIKES = 300;
 
 /** Topic pages for search engines: a visual tag, its address and how people search for it. */
 export const SEO_TOPICS = [

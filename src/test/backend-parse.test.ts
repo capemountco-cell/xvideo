@@ -30,6 +30,9 @@ import {
   parseLimits,
   CALL_CREDITS,
   getxRequest,
+  retryWaitMs,
+  harvestQuery,
+  harvestPlan,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -1100,5 +1103,39 @@ describe("GetXAPI", () => {
     expect(v.video.poster).toContain("pbs.twimg.com");
     expect(v.author.handle).toBe("bob");
     expect(v.stats.views).toBe(50);
+  });
+});
+
+describe("GetXAPI retries", () => {
+  it("waits as long as a 429 asks, within bounds", () => {
+    expect(retryWaitMs(429, '{"error":"Please try again shortly.","retry_after":1}', 400)).toBe(
+      1000,
+    );
+    expect(retryWaitMs(429, '{"retry_after":60}', 400)).toBe(5000);
+    expect(retryWaitMs(429, "not json", 800)).toBe(800);
+    expect(retryWaitMs(502, "", 400)).toBe(400);
+  });
+  it("doesn't retry errors that won't change", () => {
+    expect(retryWaitMs(400, "", 400)).toBeNull();
+    expect(retryWaitMs(401, "", 400)).toBeNull();
+    expect(retryWaitMs(402, "", 400)).toBeNull();
+  });
+});
+
+describe("daily harvest", () => {
+  it("searches popular, safe, original native videos", () => {
+    const q = harvestQuery("funny")!;
+    expect(q).toContain("funny filter:native_video min_faves:300");
+    expect(q).toContain("-filter:replies -filter:retweets filter:safe");
+    expect(harvestQuery("Christmas Day")).toMatch(/^"Christmas Day" /);
+    expect(harvestQuery('  "()" ')).toBeNull();
+  });
+  it("plans terms first, then accounts, without repeats", () => {
+    const plan = harvestPlan(
+      ["funny", "Funny", "Elon Musk"],
+      ["NASA", "nasa", "bad handle!", "SpaceX"],
+      1,
+    );
+    expect(plan).toEqual(["q:funny", "q:Elon Musk", "u:NASA"]);
   });
 });

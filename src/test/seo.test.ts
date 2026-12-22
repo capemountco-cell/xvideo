@@ -36,7 +36,7 @@ describe("seo", () => {
     expect(seoIndexable({ ...base, adult: true })).toBe(false);
     expect(seoIndexable({ ...base, suggestive: true })).toBe(false);
     expect(seoIndexable({ ...base, tags: ["animals", "bikini"] })).toBe(false);
-    expect(seoIndexable({ ...base, stats: { ...base.stats, likes: 999 } })).toBe(false);
+    expect(seoIndexable({ ...base, stats: { ...base.stats, likes: 299 } })).toBe(false);
   });
   it("titles a video from its caption without the t.co link", () => {
     expect(videoTitle(base)).toBe("A dog learns to skateboard");

@@ -39,6 +39,9 @@ import {
   parseLimits,
   CALL_CREDITS,
   getxRequest,
+  retryWaitMs,
+  harvestPlan,
+  harvestQuery,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -298,6 +301,60 @@ function cached<T>(
 
 // ---------- X data (GetXAPI) ----------
 
+/** GetXAPI calls in flight at once from this server: bursts beyond this get 429 "try again shortly". */
+const GETX_PARALLEL = 4;
+let getxActive = 0;
+const getxWaiting: (() => void)[] = [];
+
+async function getxSlot(): Promise<() => void> {
+  if (getxActive >= GETX_PARALLEL) await new Promise<void>((r) => getxWaiting.push(r));
+  getxActive++;
+  return () => {
+    getxActive--;
+    getxWaiting.shift()?.();
+  };
+}
+
+/**
+ * One GET to GetXAPI: at most GETX_PARALLEL at once, retried on 429/502/503 after the wait GetXAPI
+ * asks for (retry_after), never past the deadline. Returns the last answer (ok or not), or null if
+ * nothing came back.
+ */
+async function getxFetch(
+  path: string,
+  params: Record<string, string>,
+  deadline: number,
+  { attempts = 5, timeoutMs = 15000 } = {},
+): Promise<Response | null> {
+  const { url, headers } = getxRequest(path, params, API_KEY);
+  let wait = 0;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (deadline - Date.now() < wait + 1500) return null;
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    const release = await getxSlot();
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(Math.min(timeoutMs, deadline - Date.now())),
+      });
+    } catch (e) {
+      console.error("getx fetch", path, String(e));
+      wait = Math.max(wait * 2, 500);
+      continue;
+    } finally {
+      release();
+    }
+    if (res.ok || attempt === attempts - 1) return res;
+    const text = await res.text();
+    const next = retryWaitMs(res.status, text, Math.max(wait * 2, 400));
+    if (next === null) return new Response(text, { status: res.status });
+    console.log(`getx ${res.status} ${path}: retry in ${next}ms`);
+    wait = next;
+  }
+  return null;
+}
+
 /** A search may read this many times its page setting when it has to dig back in time. */
 const DIG_FACTOR = 3;
 /** How many times one search starts again further back. */
@@ -344,32 +401,14 @@ async function searchTwitter(
       if (p === 0) throw new BudgetError();
       break;
     }
-    const { url: u, headers } = getxRequest(
+    // GetXAPI answers 502 when X hiccups (not billed), and 503 or 429 under load: getxFetch waits
+    // as asked and retries, but never past the deadline (the app is waiting).
+    const res = await getxFetch(
       "/twitter/tweet/advanced_search",
       { q: ask, product: queryType, cursor },
-      API_KEY,
+      deadline,
+      { attempts: 7 },
     );
-    let res: Response | null = null;
-    // GetXAPI answers 502 when X hiccups (not billed), and 503 or 429 under load. Retry quickly, but
-    // never past the deadline: the app is waiting.
-    const delays = [0, 400, 800, 1500, 2500, 3500, 4500];
-    for (let attempt = 0; attempt < delays.length; attempt++) {
-      const wait = delays[attempt]!;
-      if (deadline - Date.now() < wait + 1500) break;
-      if (wait) await new Promise((r) => setTimeout(r, wait));
-      try {
-        res = await fetch(u, {
-          headers,
-          signal: AbortSignal.timeout(Math.min(15000, deadline - Date.now())),
-        });
-      } catch (e) {
-        res = null;
-        console.error("search fetch", String(e));
-        continue;
-      }
-      if (res.status !== 503 && res.status !== 429 && res.status < 500) break;
-      if (attempt < delays.length - 1) await res.body?.cancel();
-    }
     if (!res || !res.ok) {
       const msg = res ? `${res.status} ${(await res.text()).slice(0, 200)}` : "no response";
       if (p === 0) throw new Error(`GetXAPI: ${msg}`);
@@ -426,30 +465,18 @@ const SENSUAL_CREATOR_ACCOUNTS = 12;
 /** After the image check, the authors of passing results not read yet whose profiles are read too. */
 const PROFILE_READS = 8;
 
-/** One GET to GetXAPI, retried briefly on 502/503/429, never past the deadline. Null on failure. */
+/** One GET to GetXAPI (see getxFetch), parsed. Null on failure. */
 async function twitterGet(
   path: string,
   params: Record<string, string>,
   deadline: number,
 ): Promise<J | null> {
-  const { url: u, headers } = getxRequest(path, params, API_KEY);
-  for (const wait of [0, 600, 1500]) {
-    if (deadline - Date.now() < wait + 1500) return null;
-    if (wait) await new Promise((r) => setTimeout(r, wait));
-    try {
-      const res = await fetch(u, {
-        headers,
-        signal: AbortSignal.timeout(Math.min(10000, deadline - Date.now())),
-      });
-      if (res.ok) return (await res.json()) as J;
-      await res.body?.cancel();
-      // 502 is GetXAPI's "upstream hiccup, retry" (not billed).
-      if (res.status !== 502 && res.status !== 503 && res.status !== 429) return null;
-    } catch (e) {
-      console.error("twitter get", path, String(e));
-    }
+  const res = await getxFetch(path, params, deadline, { attempts: 4, timeoutMs: 10000 });
+  if (!res?.ok) {
+    await res?.body?.cancel();
+    return null;
   }
-  return null;
+  return (await res.json().catch(() => null)) as J | null;
 }
 
 /**
@@ -557,12 +584,13 @@ async function refreshTrends(): Promise<void> {
   try {
     const lim = await getLimits();
     if (!API_KEY || lim.paused || (await creditsToday()) >= lim.dailyCreditCap) return;
-    const { url, headers } = getxRequest(
+    const r = await getxFetch(
       "/twitter/trends",
       { woeid: "23424977", count: "30" },
-      API_KEY,
+      Date.now() + 20000,
+      { attempts: 3 },
     );
-    const r = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+    if (!r) throw new Error("trends: no response");
     const body = await r.json().catch(() => null);
     const list: unknown[] = Array.isArray(body?.trends) ? body.trends : [];
     await addCredits(CALL_CREDITS);
@@ -3532,7 +3560,7 @@ async function seoSitemap() {
     poster_hash: string | null;
   };
   const rows: Slim[] = [];
-  for (let offset = 0; offset < 10_000; offset += 1000) {
+  for (let offset = 0; offset < 30_000; offset += 1000) {
     const r = await db(
       `twitpic_videos?select=tweet_id,tweeted_at,author_handle,adult_score,visual_tags,poster_hash&${SEO_WHERE}` +
         `&order=like_count.desc&limit=1000&offset=${offset}`,
@@ -3792,6 +3820,93 @@ const STAR_REFRESH_H = 24;
 /** After a failed lookup (no credits, X down) the performer is tried again after about this long. */
 const STAR_RETRY_H = 1;
 const STARS_PER_STEP = 2;
+
+// ---------- daily harvest (a bigger, fresher library for search engines) ----------
+
+const HARVEST_QUEUE = "harvest:queue";
+const HARVEST_LOCK = "harvest:lock";
+/** A new round starts a day after the last one was planned. */
+const HARVEST_EVERY_MIN = 24 * 60;
+/** Search pages read per term (about 20 posts a page, $0.001 a page). */
+const HARVEST_PAGES = 5;
+/** Accounts whose latest posts are read each day (one page each), most indexable videos first. */
+const HARVEST_ACCOUNTS = 200;
+/** Queue items worked per visit; one visit's background work must end well inside a minute. */
+const HARVEST_PER_STEP = 2;
+const HARVEST_STEP_MS = 40_000;
+
+/** Today's harvest list: topics, X's and Google's trends, then the best accounts' timelines. */
+async function harvestList(): Promise<string[]> {
+  const [xTrends, google, map] = await Promise.all([
+    getFetch(TRENDS_KEY).catch(() => null),
+    getFetch(GT_LIST).catch(() => null),
+    cached("seo|sitemap", 60 * 60_000, 24 * 60 * 60_000, seoSitemap).catch(() => null),
+  ]);
+  const terms = [
+    ...SEO_TOPICS.map((t) => t.name),
+    ...(xTrends?.tweet_ids ?? []),
+    ...readTrends(google).map((t) => t.q),
+  ];
+  return harvestPlan(terms, map?.creators ?? [], HARVEST_ACCOUNTS);
+}
+
+/**
+ * The daily harvest, a step per visit (as the warm-up and the trends do): searches each topic and
+ * trend for popular videos (HARVEST_PAGES pages) and reads the newest posts of the accounts with the
+ * most indexable videos, storing every video found. About 500–700 calls ($0.50–0.70) a day, and
+ * always inside the admin's daily credit cap.
+ */
+async function harvestStep(): Promise<void> {
+  if (!API_KEY) return;
+  const lim = await getLimits();
+  if (lim.paused || (await creditsToday()) >= lim.dailyCreditCap) return;
+  let queue = await getFetch(HARVEST_QUEUE).catch(() => null);
+  const ageMin = queue ? (Date.now() - Date.parse(queue.fetched_at)) / 60_000 : Infinity;
+  const due = ageMin >= HARVEST_EVERY_MIN;
+  if (!due && !queue?.tweet_ids.length) return;
+  // One step at a time; a lock left by a cut-off run frees itself after two minutes.
+  if (!(await claim(HARVEST_LOCK, 2))) return;
+  const deadline = Date.now() + HARVEST_STEP_MS;
+  try {
+    if (due) {
+      await saveFetchIds(HARVEST_QUEUE, await harvestList(), new Date().toISOString());
+      queue = await getFetch(HARVEST_QUEUE);
+    }
+    const items = (queue?.tweet_ids ?? []).slice(0, HARVEST_PER_STEP);
+    if (!items.length) return;
+    // Taken off the queue first: an item that fails isn't retried all day.
+    await saveFetchIds(HARVEST_QUEUE, queue!.tweet_ids.slice(items.length));
+    for (const item of items) {
+      if (deadline - Date.now() < 8000) break;
+      let videos: Video[] = [];
+      if (item.startsWith("q:")) {
+        const q = harvestQuery(item.slice(2), lim.feed);
+        if (q) videos = await searchTwitter(q, "Top", HARVEST_PAGES, deadline).catch(() => []);
+      } else if (item.startsWith("u:")) {
+        const body = await twitterGet(
+          "/twitter/user/tweets",
+          { userName: item.slice(2) },
+          deadline,
+        );
+        if (body) {
+          await addCredits(CALL_CREDITS);
+          videos = parseSearchPage({
+            tweets: Array.isArray(body?.tweets) ? body.tweets : [],
+          }).videos;
+        }
+      }
+      if (videos.length) await upsertVideos(videos, false);
+      console.log(`harvest ${item.slice(0, 80)}: ${videos.length} videos`);
+    }
+    console.log(`harvest: ${queue!.tweet_ids.length - items.length} left`);
+  } finally {
+    await db(`twitpic_fetches?fetch_key=eq.${encodeURIComponent(HARVEST_LOCK)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ fetched_at: "1970-01-01T00:00:00Z" }),
+    }).catch(() => null);
+  }
+}
 
 /** A few performers whose account is due: find it (once), then read its latest posts. */
 async function starStep(): Promise<void> {
@@ -4080,6 +4195,7 @@ Deno.serve(async (req) => {
   try {
     switch (action) {
       case "feed":
+        background(harvestStep().catch((e) => console.error("harvest", e)));
         return await feed(req, p);
       case "look_backfill":
         return await lookBackfill(req, p);
@@ -4106,6 +4222,7 @@ Deno.serve(async (req) => {
       case "seo":
         background(trendStep().catch((e) => console.error("gtrends", e)));
         background(starStep().catch((e) => console.error("stars", e)));
+        background(harvestStep().catch((e) => console.error("harvest", e)));
         return await seo(p);
       case "topics":
         return await topics();
@@ -4116,6 +4233,7 @@ Deno.serve(async (req) => {
           ok: true,
           key: !!API_KEY,
           provider: "getxapi",
+          harvestLeft: (await getFetch(HARVEST_QUEUE).catch(() => null))?.tweet_ids.length ?? 0,
           moderation: !!adultKey(),
           payments: !!STRIPE_KEY,
           creditsToday: await creditsToday(),
