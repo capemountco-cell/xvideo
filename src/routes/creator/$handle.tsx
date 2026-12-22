@@ -2,6 +2,7 @@ import { createFileRoute, notFound } from "@tanstack/react-router";
 import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { SeoPage } from "@/components/twitpic/SeoPage";
 import {
+  CREATOR_MIN_VIDEOS,
   canonical,
   fetchCreatorVideos,
   isRemovedHandle,
@@ -41,7 +42,9 @@ export const Route = createFileRoute("/creator/$handle")({
         { name: "description", content: description },
         { property: "og:title", content: `${heading} — xvideo` },
         { property: "og:description", content: description },
-        ...(videos.length < 2 ? [{ name: "robots", content: "noindex, follow" }] : []),
+        ...(videos.length < CREATOR_MIN_VIDEOS
+          ? [{ name: "robots", content: "noindex, follow" }]
+          : []),
         ...(videos[0]?.video.poster
           ? [{ property: "og:image", content: videos[0].video.poster }]
           : []),

@@ -3096,6 +3096,13 @@ export const STAR_HANDLES: Record<string, string | null> = {};
 export const STAR_MIN_FOLLOWERS = 20_000;
 /** A performer page is indexed from this many search-safe videos up. */
 export const STAR_MIN_VIDEOS = 3;
+/**
+ * A creator page is indexed (and in the sitemap) from this many indexable videos up. Fewer is a
+ * thin page Google tends to leave "crawled, not indexed", spending crawl time the site needs.
+ */
+export const CREATOR_MIN_VIDEOS = 5;
+/** A Google-trend page is indexed (and in the sitemap) from this many videos up. */
+export const TREND_MIN_VIDEOS = 6;
 
 const squash = (s: string) =>
   s

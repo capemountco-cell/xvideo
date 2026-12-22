@@ -1,7 +1,14 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { markUpstreamDown } from "@/lib/twitpic/upstream";
 import { SeoPage } from "@/components/twitpic/SeoPage";
-import { canonical, fetchTrend, itemList, jsonLd, trendDate } from "@/lib/twitpic/seo";
+import {
+  TREND_MIN_VIDEOS,
+  canonical,
+  fetchTrend,
+  itemList,
+  jsonLd,
+  trendDate,
+} from "@/lib/twitpic/seo";
 
 /**
  * /trends/<slug>: one of the day's trending searches (Google Trends), the news about it (credited,
@@ -31,7 +38,9 @@ export const Route = createFileRoute("/trends/$slug")({
         { name: "description", content: description },
         { property: "og:title", content: `${heading} — xvideo` },
         { property: "og:description", content: description },
-        ...(loaderData.videos.length < 3 ? [{ name: "robots", content: "noindex, follow" }] : []),
+        ...(loaderData.videos.length < TREND_MIN_VIDEOS
+          ? [{ name: "robots", content: "noindex, follow" }]
+          : []),
         ...(loaderData.videos[0]?.video.poster
           ? [{ property: "og:image", content: loaderData.videos[0].video.poster }]
           : []),

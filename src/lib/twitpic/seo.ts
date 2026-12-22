@@ -10,6 +10,8 @@ export {
   seoHandle,
   STARS,
   STAR_MIN_VIDEOS,
+  CREATOR_MIN_VIDEOS,
+  TREND_MIN_VIDEOS,
   starBySlug,
   isRemovedHandle,
 } from "../../../backend/twitpic-api/parse.ts";
