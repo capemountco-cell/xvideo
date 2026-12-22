@@ -84,7 +84,7 @@ begin
   return n;
 end $$;
 revoke all on function public.twitpic_vote(text, text, boolean) from public, anon, authenticated;
--- twitpic coins (bought with Stripe) and the daily TwitterAPI.io credit guard. Service role only.
+-- twitpic coins (bought with Stripe) and the daily GetXAPI credit guard. Service role only.
 create table if not exists public.twitpic_wallets (
   device_id text primary key check (device_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   balance integer not null default 0 check (balance >= 0),
@@ -141,7 +141,7 @@ begin
   return b;
 end $$;
 
--- Adds TwitterAPI.io credits spent today (UTC); returns today's total.
+-- Adds GetXAPI credits spent today (UTC); returns today's total.
 create or replace function public.twitpic_add_credits(p_credits integer)
 returns integer language plpgsql security definer set search_path = public as $$
 declare t integer;

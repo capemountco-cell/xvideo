@@ -378,7 +378,7 @@ function Overview({ data }: { data: AdminStats }) {
       )}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat
-          label="TwitterAPI.io credits today"
+          label="GetXAPI credits today"
           value={`${compact(data.creditsToday)} / ${compact(cap)}`}
           sub={`${pct}% of the daily cap · ${creditsToDollars(data.creditsToday)}`}
         />
@@ -709,8 +709,8 @@ function Rankings({
     <Card title="Rankings">
       <p className="mb-3 text-[14px] text-muted-foreground">
         Each ranking pulls from X on its own schedule (set under Limits). A refresh here is free for
-        you but uses TwitterAPI.io credits (about {compact(300)} per page) and still counts toward
-        the daily cap.
+        you but uses GetXAPI credits (about {compact(100)} per page) and still counts toward the
+        daily cap.
       </p>
       <div className="divide-y">
         {RANGES.map(({ id, label }) => {
@@ -882,7 +882,7 @@ function LimitsForm({
           <div>
             <div className="font-bold">Pause all X requests</div>
             <div className="text-[13px] text-muted-foreground">
-              Emergency stop: no TwitterAPI.io calls at all. The site keeps showing what it has.
+              Emergency stop: no GetXAPI calls at all. The site keeps showing what it has.
             </div>
           </div>
           <Switch
@@ -904,7 +904,7 @@ function LimitsForm({
                 ? `credits ≈ ${creditsToDollars(form.dailyCreditCap)}/day`
                 : "credits"
             }
-            help="Nothing calls TwitterAPI.io once today's spend reaches this. $1 = 100,000 credits."
+            help="Nothing calls GetXAPI once today's spend reaches this. $1 = 100,000 credits (a call is 100)."
           />
           <NumberField
             label="Search cache"

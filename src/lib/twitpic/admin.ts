@@ -149,5 +149,5 @@ export async function adminCall<T>(
 export const money = (cents: number) =>
   (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 
-/** TwitterAPI.io: $1 buys 100,000 credits. */
+/** GetXAPI credits as the admin center counts them: $1 = 100,000 credits ($0.001 = one call). */
 export const creditsToDollars = (credits: number) => money(Math.round(credits / 1000));
