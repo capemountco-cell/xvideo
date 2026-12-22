@@ -355,3 +355,27 @@ create table if not exists public.twitpic_unlocks (
   primary key (device_id, feature)
 );
 alter table public.twitpic_unlocks enable row level security;
+
+-- Creator profiles for /creator/<handle> pages: each account's X bio, picture, follower count and own
+-- link, read from GetXAPI weekly by the twitpic-api "tick". handle is lowercase. Service role only.
+create table if not exists public.twitpic_creators (
+  handle text primary key,
+  screen_name text not null,
+  name text not null default '',
+  bio text not null default '',
+  avatar text,
+  banner text,
+  website text,
+  followers bigint not null default 0,
+  verified boolean not null default false,
+  unavailable boolean not null default false,
+  refreshed_at timestamptz not null default now()
+);
+alter table public.twitpic_creators enable row level security;
+
+-- Runs the twitpic-api background jobs (harvest, profiles, trends, performers) every two minutes.
+-- select cron.schedule('twitpic-tick', '*/2 * * * *', $$
+--   select net.http_get(
+--     url := 'https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/twitpic-api?action=tick',
+--     timeout_milliseconds := 60000)
+-- $$);

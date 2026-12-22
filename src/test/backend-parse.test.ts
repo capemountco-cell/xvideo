@@ -33,6 +33,8 @@ import {
   retryWaitMs,
   harvestQuery,
   harvestPlan,
+  parseUserInfo,
+  creatorTopics,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -1137,5 +1139,40 @@ describe("daily harvest", () => {
       1,
     );
     expect(plan).toEqual(["q:funny", "q:Elon Musk", "u:NASA"]);
+  });
+});
+
+describe("creator profiles", () => {
+  const info = (data: Record<string, unknown>) => ({ status: "success", msg: "success", data });
+  it("reads a GetXAPI profile: bio, bigger picture, own link, followers", () => {
+    const p = parseUserInfo(
+      info({
+        userName: "NASA",
+        name: "NASA",
+        description: "Explore the universe\nand beyond",
+        profilePicture: "https://pbs.twimg.com/profile_images/1/a_normal.jpg",
+        url: "https://t.co/abc",
+        entities: { url: { urls: [{ expanded_url: "https://www.nasa.gov/" }] } },
+        followers: 89000000,
+        isBlueVerified: true,
+      }),
+      "nasa",
+    )!;
+    expect(p.handle).toBe("NASA");
+    expect(p.bio).toBe("Explore the universe and beyond");
+    expect(p.avatar).toBe("https://pbs.twimg.com/profile_images/1/a_400x400.jpg");
+    expect(p.website).toBe("https://www.nasa.gov/");
+    expect(p.followers).toBe(89000000);
+    expect(p.verified).toBe(true);
+  });
+  it("drops X links, other accounts and gone accounts", () => {
+    expect(parseUserInfo(info({ userName: "a", url: "https://x.com/a" }), "a")!.website).toBeNull();
+    expect(parseUserInfo(info({ userName: "someoneelse" }), "a")).toBeNull();
+    expect(parseUserInfo(info({ unavailable: true }), "a")).toBeNull();
+    expect(parseUserInfo(null, "a")).toBeNull();
+  });
+  it("finds a creator's main topics", () => {
+    const vids = [{ tags: ["animals", "selfie"] }, { tags: ["animals", "sports"] }, { tags: [] }];
+    expect(creatorTopics(vids)).toEqual(["animals", "sports"]);
   });
 });

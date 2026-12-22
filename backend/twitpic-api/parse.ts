@@ -3170,6 +3170,78 @@ export const CREATOR_MIN_VIDEOS = 5;
 /** A Google-trend page is indexed (and in the sitemap) from this many videos up. */
 export const TREND_MIN_VIDEOS = 6;
 
+/** A creator's X profile as their page shows it (from GetXAPI's user info). */
+export type CreatorProfile = {
+  handle: string;
+  name: string;
+  bio: string;
+  avatar: string | null;
+  banner: string | null;
+  /** The link on their own X profile (often their link-in-bio page); never an X address. */
+  website: string | null;
+  followers: number;
+  verified: boolean;
+};
+
+const cleanLine = (v: unknown, max: number): string =>
+  typeof v === "string"
+    ? v
+        .replace(/\p{Cc}/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, max)
+    : "";
+
+/** An http(s) link that isn't X's own (their profile link already points there). */
+function outsideLink(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  try {
+    const u = new URL(v);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    if (/(^|\.)(x|twitter)\.com$/i.test(u.hostname)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GetXAPI /twitter/user/info → the profile a creator page shows, or null for an account that is
+ * gone (suspended, deleted) or an answer that names another account.
+ */
+export function parseUserInfo(body: unknown, handle: string): CreatorProfile | null {
+  const d = (body as { data?: Record<string, unknown> } | null)?.data;
+  if (!d || d["unavailable"] === true) return null;
+  const spelled = cleanLine(d["userName"], 15);
+  if (!spelled || spelled.toLowerCase() !== handle.toLowerCase()) return null;
+  const entities = d["entities"] as { url?: { urls?: { expanded_url?: string }[] } } | undefined;
+  const httpsPic = (v: unknown) =>
+    typeof v === "string" && v.startsWith("https://") ? v.replace("_normal.", "_400x400.") : null;
+  return {
+    handle: spelled,
+    name: cleanLine(d["name"], 60) || spelled,
+    bio: cleanLine(d["description"], 300),
+    avatar: httpsPic(d["profilePicture"]),
+    banner: httpsPic(d["coverPicture"]),
+    website: outsideLink(entities?.url?.urls?.[0]?.expanded_url) ?? outsideLink(d["url"]),
+    followers: Math.max(0, Math.floor(Number(d["followers"]) || 0)),
+    verified: d["isBlueVerified"] === true || d["isVerified"] === true,
+  };
+}
+
+/** The topic tags a creator posts most, most used first (for related creators and topic links). */
+export function creatorTopics(videos: { tags?: string[] }[], max = 3): string[] {
+  const topicTags = new Set<string>(SEO_TOPICS.map((t) => t.tag));
+  const n = new Map<string, number>();
+  for (const v of videos) {
+    for (const t of v.tags ?? []) if (topicTags.has(t)) n.set(t, (n.get(t) ?? 0) + 1);
+  }
+  return [...n.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, max)
+    .map(([t]) => t);
+}
+
 const squash = (s: string) =>
   s
     .normalize("NFKD")

@@ -42,6 +42,9 @@ import {
   retryWaitMs,
   harvestPlan,
   harvestQuery,
+  parseUserInfo,
+  creatorTopics,
+  type CreatorProfile,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -3502,7 +3505,18 @@ async function seo(p: URLSearchParams): Promise<Response> {
           .filter((v) => v.author.handle.toLowerCase() === handle.toLowerCase() && seoIndexable(v))
           .slice(0, 60),
     );
-    return json({ videos }, 200, 600);
+    const [profile, related] = await Promise.all([
+      creatorProfile(handle),
+      cached(`seo|related|${handle.toLowerCase()}`, SEO_STALE_MS, SEO_STALE_MS, () =>
+        relatedCreators(handle, videos),
+      ).catch(() => []),
+    ]);
+    const topics: string[] = [];
+    for (const tag of creatorTopics(videos)) {
+      const t = SEO_TOPICS.find((x) => x.tag === tag);
+      if (t) topics.push(t.slug);
+    }
+    return json({ videos, profile, related, topics }, 200, 600);
   }
   if (kind === "trends") {
     const body = await cached("seo|trends", 5 * 60_000, 60 * 60_000, trendsIndex);
@@ -3820,6 +3834,140 @@ const STAR_REFRESH_H = 24;
 /** After a failed lookup (no credits, X down) the performer is tried again after about this long. */
 const STAR_RETRY_H = 1;
 const STARS_PER_STEP = 2;
+
+// ---------- creator profiles (their X bio, picture and link for their page) ----------
+
+/** How often a creator's profile is read again (one $0.001 call each). */
+const PROFILE_REFRESH_DAYS = 7;
+/** Profiles read per step; a step must end well inside a minute. */
+const PROFILES_PER_STEP = 12;
+const PROFILE_LOCK = "profiles:lock";
+
+type CreatorRow = {
+  handle: string;
+  screen_name: string;
+  name: string;
+  bio: string;
+  avatar: string | null;
+  banner: string | null;
+  website: string | null;
+  followers: number;
+  verified: boolean;
+  unavailable: boolean;
+  refreshed_at: string;
+};
+
+/** A creator's stored profile, or null (not read yet, or the account is gone). */
+async function creatorProfile(handle: string): Promise<CreatorProfile | null> {
+  const r = await db(
+    `twitpic_creators?handle=eq.${encodeURIComponent(handle.toLowerCase())}&unavailable=is.false&select=*`,
+  ).catch(() => null);
+  if (!r?.ok) return null;
+  const row = ((await r.json()) as CreatorRow[])[0];
+  if (!row) return null;
+  return {
+    handle: row.screen_name,
+    name: row.name,
+    bio: row.bio,
+    avatar: row.avatar,
+    banner: row.banner,
+    website: row.website,
+    followers: Number(row.followers) || 0,
+    verified: row.verified,
+  };
+}
+
+/**
+ * Up to 8 other creators with pages who post the same topics, most liked first: links between
+ * creator pages, so search engines find them through each other and not only the sitemap.
+ */
+async function relatedCreators(
+  handle: string,
+  videos: Video[],
+): Promise<{ handle: string; name: string }[]> {
+  const tags = creatorTopics(videos);
+  if (!tags.length) return [];
+  const [r, map] = await Promise.all([
+    db(
+      `twitpic_videos?select=author_handle,author_name&${SEO_WHERE}` +
+        `&visual_tags=ov.{${tags.join(",")}}&order=like_count.desc&limit=500`,
+    ),
+    cached("seo|sitemap", 60 * 60_000, 24 * 60 * 60_000, seoSitemap),
+  ]);
+  if (!r.ok) return [];
+  const withPages = new Set(map.creators.map((h) => h.toLowerCase()));
+  const count = new Map<string, { handle: string; name: string; n: number }>();
+  for (const row of (await r.json()) as { author_handle: string; author_name: string }[]) {
+    const k = row.author_handle.toLowerCase();
+    if (k === handle.toLowerCase() || !withPages.has(k)) continue;
+    const c = count.get(k) ?? { handle: row.author_handle, name: row.author_name, n: 0 };
+    c.n++;
+    count.set(k, c);
+  }
+  return [...count.values()]
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 8)
+    .map(({ handle: h, name }) => ({ handle: h, name: name || h }));
+}
+
+/**
+ * Reads the X profiles of creators with pages that have none yet or an old one, a few per step:
+ * their bio, picture, follower count and own link (their link-in-bio) for the page's header.
+ */
+async function profileStep(): Promise<void> {
+  if (!API_KEY) return;
+  const lim = await getLimits();
+  if (lim.paused || (await creditsToday()) >= lim.dailyCreditCap) return;
+  if (!(await claim(PROFILE_LOCK, 2))) return;
+  try {
+    const map = await cached("seo|sitemap", 60 * 60_000, 24 * 60 * 60_000, seoSitemap);
+    const r = await db("twitpic_creators?select=handle,refreshed_at&limit=20000");
+    const seen = new Map<string, number>();
+    if (r.ok) {
+      for (const row of (await r.json()) as { handle: string; refreshed_at: string }[]) {
+        seen.set(row.handle, Date.parse(row.refreshed_at));
+      }
+    }
+    const stale = Date.now() - PROFILE_REFRESH_DAYS * 86_400_000;
+    // Never read first, then the oldest; the sitemap lists creators with the most videos first.
+    const due = map.creators
+      .filter((h) => (seen.get(h.toLowerCase()) ?? 0) < stale)
+      .sort((a, b) => (seen.get(a.toLowerCase()) ?? 0) - (seen.get(b.toLowerCase()) ?? 0))
+      .slice(0, PROFILES_PER_STEP);
+    const deadline = Date.now() + 40_000;
+    for (const h of due) {
+      if (deadline - Date.now() < 5000) break;
+      const body = await twitterGet("/twitter/user/info", { userName: h }, deadline);
+      if (!body) continue;
+      await addCredits(CALL_CREDITS);
+      const p = parseUserInfo(body, h);
+      await db("twitpic_creators?on_conflict=handle", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({
+          handle: h.toLowerCase(),
+          screen_name: p?.handle ?? h,
+          name: p?.name ?? "",
+          bio: p?.bio ?? "",
+          avatar: p?.avatar ?? null,
+          banner: p?.banner ?? null,
+          website: p?.website ?? null,
+          followers: p?.followers ?? 0,
+          verified: p?.verified ?? false,
+          unavailable: !p,
+          refreshed_at: new Date().toISOString(),
+        }),
+      });
+    }
+    if (due.length) console.log(`profiles: read ${due.length}`);
+  } finally {
+    await db(`twitpic_fetches?fetch_key=eq.${encodeURIComponent(PROFILE_LOCK)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ fetched_at: "1970-01-01T00:00:00Z" }),
+    }).catch(() => null);
+  }
+}
 
 // ---------- daily harvest (a bigger, fresher library for search engines) ----------
 
@@ -4228,6 +4376,21 @@ Deno.serve(async (req) => {
         return await topics();
       case "suggest":
         return await suggest(p);
+      case "tick": {
+        // Called every two minutes by a pg_cron job, so the background work runs day and night and
+        // not only when someone visits. Each job has its own lock and the daily credit cap.
+        const jobs = await Promise.allSettled([
+          harvestStep(),
+          profileStep(),
+          trendStep(),
+          starStep(),
+        ]);
+        return json({
+          ok: true,
+          failed: jobs.filter((j) => j.status === "rejected").length,
+          harvestLeft: (await getFetch(HARVEST_QUEUE).catch(() => null))?.tweet_ids.length ?? 0,
+        });
+      }
       case "health":
         return json({
           ok: true,
