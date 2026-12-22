@@ -1,4 +1,4 @@
-// twitpic: pure helpers for turning X search results (GetXAPI or TwitterAPI.io) into feed videos.
+// twitpic: pure helpers for turning GetXAPI search results into feed videos.
 // No I/O here so they can be unit-tested with Vitest (src/test/backend-parse.test.ts).
 
 export type Video = {
@@ -297,7 +297,7 @@ export type Range = "live" | "24h" | "3d" | "7d";
 export type Sort = "trending" | "likes" | "views" | "latest";
 /**
  * Which videos a viewer wants: X's safe ones (the default), everything, or only the ones X marks as
- * possibly sensitive. TwitterAPI.io doesn't return X's sensitive flag, so it comes from the search
+ * possibly sensitive. GetXAPI doesn't return X's sensitive flag, so it comes from the search
  * itself: "filter:safe" keeps only safe posts and "-filter:safe" only sensitive ones.
  */
 export type Safety = "safe" | "all" | "only";
@@ -430,7 +430,7 @@ export type RangeLimits = { refreshMin: number; pages: number; minFaves: number 
 
 /** Every limit the admin center can change. Stored in public.twitpic_settings; missing fields use DEFAULT_LIMITS. */
 export type Limits = {
-  /** TwitterAPI.io credits the server may spend per UTC day ($1 = 100,000 credits). */
+  /** GetXAPI credits the server may spend per UTC day ($1 = 100,000 credits; a call is 100). */
   dailyCreditCap: number;
   /** Searches anyone can run for free each UTC day, shared by the whole site. */
   freeSearchesPerDay: number;
@@ -442,9 +442,9 @@ export type Limits = {
   freeRefreshesPerDay: number;
   /** After any refresh, nobody can pay for another one of the same window for this long. */
   refreshCooldownMin: number;
-  /** A repeated search within this many minutes reuses the stored results (no TwitterAPI.io call). */
+  /** A repeated search within this many minutes reuses the stored results (no GetXAPI call). */
   searchCacheMin: number;
-  /** Stops every TwitterAPI.io call; the site keeps serving what it has. */
+  /** Stops every GetXAPI call; the site keeps serving what it has. */
   paused: boolean;
   /** One-time coins to unlock the Women / Men filter (0 = free for everyone). */
   peopleFilterCost: number;
@@ -490,7 +490,7 @@ export type FeedConfig = {
   /** Hide videos shorter / longer than this many seconds (0 = no limit). */
   minDurationSec: number;
   maxDurationSec: number;
-  /** Left out of every TwitterAPI.io search, so they cost no credits. */
+  /** Left out of every GetXAPI search, so they cost no credits. */
   blockedWords: string[];
   blockedHandles: string[];
 };
@@ -673,44 +673,19 @@ export function findPack(packs: Pack[], id: unknown): Pack | null {
   return packs.find((p) => p.id === id) ?? null;
 }
 
-/** The X data API the server reads from: GetXAPI when its key is set, else TwitterAPI.io. */
-export type Provider = "getxapi" | "twitterapi.io";
+/** GetXAPI bills $0.001 per call whatever it returns: 100 credits ($1 = 100,000 credits). */
+export const CALL_CREDITS = 100;
 
-/**
- * Credits one call costs, in the admin center's unit ($1 = 100,000 credits). TwitterAPI.io bills 15
- * credits per tweet returned, with a 15-credit minimum per call. GetXAPI bills $0.001 per call
- * whatever it returns, which is 100 credits.
- */
-export function creditsFor(tweets: number, provider: Provider = "twitterapi.io"): number {
-  if (provider === "getxapi") return 100;
-  return Math.max(15, 15 * Math.max(0, Math.floor(tweets)));
-}
-
-/**
- * One read, written in TwitterAPI.io's paths and parameter names, as the request the provider
- * takes. GetXAPI names the search text q and the ranking product, and reads timelines by userId or
- * userName from one path. An empty cursor is left out.
- */
-export function providerRequest(
-  provider: Provider,
+/** A GET to GetXAPI: the address with its parameters (an empty cursor is left out) and the auth header. */
+export function getxRequest(
   path: string,
   params: Record<string, string>,
   key: string,
 ): { url: URL; headers: Record<string, string> } {
-  if (provider === "twitterapi.io") {
-    const url = new URL(`https://api.twitterapi.io${path}`);
-    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    return { url, headers: { "X-API-Key": key } };
-  }
-  const rename: Record<string, string> = { query: "q", queryType: "product" };
-  const paths: Record<string, string> = {
-    "/twitter/user/tweet_timeline": "/twitter/user/tweets",
-    "/twitter/user/last_tweets": "/twitter/user/tweets",
-  };
-  const url = new URL(`https://api.getxapi.com${paths[path] ?? path}`);
+  const url = new URL(`https://api.getxapi.com${path}`);
   for (const [k, v] of Object.entries(params)) {
     if (k === "cursor" && !v) continue;
-    url.searchParams.set(rename[k] ?? k, v);
+    url.searchParams.set(k, v);
   }
   return { url, headers: { Authorization: `Bearer ${key}` } };
 }
@@ -749,7 +724,7 @@ export function parseSort(s: string | null | undefined): Sort {
   return s === "likes" || s === "views" || s === "latest" ? s : "trending";
 }
 
-/** Search query for a trending window. since_time is Unix seconds (TwitterAPI.io does not accept since:YYYY-MM-DD_…). */
+/** Search query for a trending window. since_time is Unix seconds (X's search does not accept since:YYYY-MM-DD_…). */
 export function trendingQuery(
   range: Range,
   nowMs: number,
@@ -793,7 +768,7 @@ export function searchQuery(
   return `${cleaned} filter:videos -filter:replies -filter:retweets${safetyFilter(safety)}${exclusions(feed)}`;
 }
 
-/** TwitterAPI.io /twitter/trends items → trend names in rank order, short, unique, no control characters. */
+/** GetXAPI /twitter/trends items → trend names in rank order, short, unique, no control characters. */
 export function trendNames(list: unknown[]): string[] {
   const out: { name: string; rank: number }[] = [];
   const seen = new Set<string>();
@@ -1082,7 +1057,7 @@ export function cleanText(text: string): string {
   return text.replace(/\s*https:\/\/t\.co\/\w+\s*$/g, "").trim();
 }
 
-/** A TwitterAPI.io tweet → Video, or null if it has no playable video. Retweets resolve to the original. */
+/** A GetXAPI tweet → Video, or null if it has no playable video. Retweets resolve to the original. */
 export function toVideo(raw: J, override?: Video["video"] | null): Video | null {
   const t = raw?.retweeted_tweet ?? raw;
   const id = str(t?.id);
@@ -1142,13 +1117,11 @@ export function parseSearchPage(body: J): {
     if (v) videos.push(v);
     else missing.push(t);
   }
-  // TwitterAPI.io says has_next_page, GetXAPI has_more.
-  const more = body?.has_next_page ?? body?.has_more;
-  const nextCursor = more && str(body?.next_cursor) ? body.next_cursor : null;
+  const nextCursor = body?.has_more && str(body?.next_cursor) ? body.next_cursor : null;
   return { videos, missing, nextCursor };
 }
 
-/** api.fxtwitter.com/status/<id> → video, used when TwitterAPI.io omits media. */
+/** api.fxtwitter.com/status/<id> → video, used when GetXAPI omits media. */
 export function fxVideo(body: J): Video["video"] | null {
   const vids: J[] = body?.tweet?.media?.videos ?? [];
   const v = vids.find((m) => m?.type === "video" || m?.type === "gif") ?? vids[0];

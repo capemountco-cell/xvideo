@@ -28,8 +28,8 @@ import {
   pinProblem,
   DEFAULT_LIMITS,
   parseLimits,
-  creditsFor,
-  providerRequest,
+  CALL_CREDITS,
+  getxRequest,
   findPack,
   isAllowedOrigin,
   isCheckoutSessionId,
@@ -174,15 +174,13 @@ describe("twitpic backend parsing", () => {
   it("reports tweets without media fields as missing so they can be looked up", () => {
     const page = parseSearchPage({
       tweets: [tweet(), tweet(), tweet({ id: "2", extendedEntities: undefined })],
-      has_next_page: true,
+      has_more: true,
       next_cursor: "c1",
     });
     expect(page.videos).toHaveLength(1);
     expect(page.missing).toHaveLength(1);
     expect(page.nextCursor).toBe("c1");
-    expect(
-      parseSearchPage({ tweets: [], has_next_page: false, next_cursor: "" }).nextCursor,
-    ).toBeNull();
+    expect(parseSearchPage({ tweets: [], has_more: false, next_cursor: "" }).nextCursor).toBeNull();
     expect(parseSearchPage(null).videos).toEqual([]);
   });
 
@@ -273,14 +271,8 @@ describe("twitpic backend parsing", () => {
 });
 
 describe("coins and credit guard", () => {
-  it("bills TwitterAPI.io credits per tweet with a minimum", () => {
-    expect(creditsFor(0)).toBe(15);
-    expect(creditsFor(3)).toBe(45);
-    expect(creditsFor(20)).toBe(300);
-  });
   it("bills GetXAPI a flat 100 credits ($0.001) per call", () => {
-    expect(creditsFor(0, "getxapi")).toBe(100);
-    expect(creditsFor(20, "getxapi")).toBe(100);
+    expect(CALL_CREDITS).toBe(100);
   });
   it("defaults: near real-time refreshes, 100 free searches, coin prices", () => {
     expect(DEFAULT_LIMITS.ranges.live.refreshMin).toBe(10);
@@ -1064,43 +1056,20 @@ describe("people named by a search", () => {
   });
 });
 
-describe("GetXAPI provider", () => {
-  it("maps TwitterAPI.io requests to GetXAPI paths, names and auth", () => {
-    const r = providerRequest(
-      "getxapi",
+describe("GetXAPI", () => {
+  it("builds requests with Bearer auth and no empty cursor", () => {
+    const r = getxRequest(
       "/twitter/tweet/advanced_search",
-      { query: "cats filter:videos", queryType: "Top", cursor: "" },
+      { q: "cats filter:videos", product: "Top", cursor: "" },
       "k",
     );
-    expect(r.url.origin + r.url.pathname).toBe(
-      "https://api.getxapi.com/twitter/tweet/advanced_search",
+    expect(r.url.toString()).toBe(
+      "https://api.getxapi.com/twitter/tweet/advanced_search?q=cats+filter%3Avideos&product=Top",
     );
-    expect(r.url.searchParams.get("q")).toBe("cats filter:videos");
-    expect(r.url.searchParams.get("product")).toBe("Top");
-    expect(r.url.searchParams.has("cursor")).toBe(false);
     expect(r.headers).toEqual({ Authorization: "Bearer k" });
-    const t = providerRequest(
-      "getxapi",
-      "/twitter/user/last_tweets",
-      { userName: "a", cursor: "c" },
-      "k",
-    );
-    expect(t.url.pathname).toBe("/twitter/user/tweets");
-    expect(t.url.searchParams.get("userName")).toBe("a");
-    expect(t.url.searchParams.get("cursor")).toBe("c");
     expect(
-      providerRequest("getxapi", "/twitter/user/tweet_timeline", { userId: "1" }, "k").url.pathname,
-    ).toBe("/twitter/user/tweets");
-  });
-  it("keeps TwitterAPI.io requests as they were", () => {
-    const r = providerRequest(
-      "twitterapi.io",
-      "/twitter/user/search",
-      { query: "x", cursor: "" },
-      "k",
-    );
-    expect(r.url.toString()).toBe("https://api.twitterapi.io/twitter/user/search?query=x&cursor=");
-    expect(r.headers).toEqual({ "X-API-Key": "k" });
+      getxRequest("/twitter/user/tweets", { userName: "a", cursor: "c" }, "k").url.search,
+    ).toBe("?userName=a&cursor=c");
   });
   it("reads GetXAPI tweets: video_url media and has_more paging", () => {
     const page = parseSearchPage({
