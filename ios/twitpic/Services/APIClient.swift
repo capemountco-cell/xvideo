@@ -28,7 +28,7 @@ enum APIError: LocalizedError, Equatable {
 
 /// Talks to the public twitpic-api Supabase Edge Function. The GetXAPI key lives there, never in the app.
 struct APIClient: Sendable {
-    static let defaultBase = URL(string: "https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/twitpic-api")!
+    static let defaultBase = URL(string: "https://piyllrrzfbdzhdqnwkzd.supabase.co/functions/v1/twitpic-api")!
     static let shared = APIClient()
 
     var base: URL = APIClient.defaultBase

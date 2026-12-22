@@ -15,7 +15,6 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { Toaster } from "@/components/ui/sonner";
 import { TopNotice } from "@/components/twitpic/TopNotice";
 import { installTv } from "@/lib/twitpic/tv";
-import { ADSENSE_CLIENT, useSafeModeAds } from "@/lib/twitpic/ads";
 
 /** Google Tag Manager container for xvideo.it.com. */
 const GTM_ID = "GTM-WXH8W88D";
@@ -101,8 +100,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { property: "og:site_name", content: "xvideo" },
       { name: "application-name", content: "xvideo" },
       { name: "twitter:card", content: "summary_large_image" },
-      // AdSense site ownership. The ad script itself loads only in safe mode (useSafeModeAds).
-      { name: "google-adsense-account", content: ADSENSE_CLIENT },
     ],
     links: [
       {
@@ -111,7 +108,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       // Connections to the API and X's video and picture servers open while the page loads, so the
       // first ranking and the first video skip the DNS and TLS round trips.
-      { rel: "preconnect", href: "https://qxicmbqqyedtggaowvrr.supabase.co" },
+      { rel: "preconnect", href: "https://piyllrrzfbdzhdqnwkzd.supabase.co" },
       { rel: "preconnect", href: "https://video.twimg.com" },
       { rel: "preconnect", href: "https://pbs.twimg.com" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
@@ -162,7 +159,6 @@ function RootComponent() {
   // On a smart-TV browser: remote navigation (arrows, OK, Back) and big focus rings.
   useEffect(() => installTv(), []);
   // Google ads, only while sensitive and 18+ videos are hidden.
-  useSafeModeAds();
 
   return (
     <QueryClientProvider client={queryClient}>

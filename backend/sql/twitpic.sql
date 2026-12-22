@@ -1,4 +1,4 @@
--- twitpic schema, applied to the "fillsign" Supabase project (qxicmbqqyedtggaowvrr) as migration twitpic_init.
+-- twitpic schema, applied to the "xvideo" Supabase project (piyllrrzfbdzhdqnwkzd) as migration twitpic_init.
 -- Kept here for reference; it is not a Lovable-managed migration. All tables are service-role only
 -- (RLS on, no client policies); the twitpic-api edge function is the only reader/writer.
 
@@ -376,7 +376,7 @@ alter table public.twitpic_creators enable row level security;
 -- Runs the twitpic-api background jobs (harvest, profiles, trends, performers) every two minutes.
 -- select cron.schedule('twitpic-tick', '*/2 * * * *', $$
 --   select net.http_get(
---     url := 'https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/twitpic-api?action=tick',
+--     url := 'https://piyllrrzfbdzhdqnwkzd.supabase.co/functions/v1/twitpic-api?action=tick',
 --     timeout_milliseconds := 60000)
 -- $$);
 
