@@ -13,6 +13,7 @@ import {
   adminCall,
   creditsToDollars,
   money,
+  type AdminCreator,
   type AdminStats,
   type FeedConfig,
   type Limits,
@@ -277,6 +278,9 @@ function Dashboard({
                 <TabsTrigger value="rankings" className={tab}>
                   Rankings
                 </TabsTrigger>
+                <TabsTrigger value="creators" className={tab}>
+                  Creators
+                </TabsTrigger>
                 <TabsTrigger value="limits" className={tab}>
                   Limits
                 </TabsTrigger>
@@ -318,6 +322,9 @@ function Dashboard({
               </TabsContent>
               <TabsContent value="account">
                 <Account adminKey={adminKey} onToken={onToken} />
+              </TabsContent>
+              <TabsContent value="creators">
+                <Creators adminKey={adminKey} />
               </TabsContent>
               <TabsContent value="limits">
                 <LimitsForm data={q.data} adminKey={adminKey} onSaved={reload} />
@@ -578,6 +585,163 @@ function SearchTable({ data }: { data: AdminStats }) {
         </div>
       )}
     </Card>
+  );
+}
+
+/**
+ * Creator pages: add an X account (it gets a profile page, its videos now and in every daily
+ * harvest) or take one off the site (page, videos and future imports), and undo either.
+ */
+function Creators({ adminKey }: { adminKey: string }) {
+  const qc = useQueryClient();
+  const list = useQuery({
+    queryKey: ["admin-creators"],
+    queryFn: () => adminCall<{ creators: AdminCreator[] }>(adminKey, "admin_creators"),
+  });
+  const [handle, setHandle] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function run(action: string, h: string) {
+    setBusy(action + h);
+    setMsg(null);
+    try {
+      const r = await adminCall<{
+        creators?: AdminCreator[];
+        creator?: { handle: string; name: string };
+        videos?: number;
+      }>(adminKey, action, { handle: h });
+      if (r.creator) {
+        setMsg(
+          `Added @${r.creator.handle}: ${r.videos ?? 0} new videos now, more in each daily harvest.`,
+        );
+        setHandle("");
+      } else if (action === "admin_creator_remove") {
+        setMsg(`@${h.replace(/^@/, "")} is off the site: no page, no videos.`);
+        setHandle("");
+      } else {
+        setMsg(`@${h.replace(/^@/, "")} is back on the site.`);
+      }
+      await qc.invalidateQueries({ queryKey: ["admin-creators"] });
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "That didn't work");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const creators = list.data?.creators ?? [];
+  return (
+    <div className="grid gap-4 lg:grid-cols-3">
+      <Card title="Add or remove a creator">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run("admin_creator_add", handle);
+          }}
+          className="space-y-3"
+        >
+          <label className="block space-y-1 text-[13px] font-semibold">
+            X handle
+            <Input
+              value={handle}
+              onChange={(e) => setHandle(e.target.value)}
+              placeholder="@handle"
+              autoCapitalize="none"
+              autoCorrect="off"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <Button type="submit" disabled={!!busy || !handle.trim()}>
+              {busy === "admin_creator_add" + handle ? "Adding…" : "Add creator"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!!busy || !handle.trim()}
+              onClick={() => void run("admin_creator_remove", handle)}
+            >
+              Remove page
+            </Button>
+          </div>
+          {msg && <p className="text-[13px]">{msg}</p>}
+          <p className="text-[12px] leading-5 text-muted-foreground">
+            Adding reads the account&apos;s profile and newest posts now (2 GetXAPI calls) and
+            includes it in every daily harvest. Its page is indexed once it has 5 safe videos with
+            300+ likes. Removing takes its page and all its videos off the site and stops new ones;
+            Restore undoes it.
+          </p>
+        </form>
+      </Card>
+      <Card title="Your creators" className="lg:col-span-2">
+        {list.isPending ? (
+          <p className="text-[14px] text-muted-foreground">Loading…</p>
+        ) : list.isError ? (
+          <p className="text-[14px] text-destructive">{list.error.message}</p>
+        ) : !creators.length ? (
+          <p className="text-[14px] text-muted-foreground">
+            No creators added or removed yet. Creators found by the daily harvest get pages on their
+            own.
+          </p>
+        ) : (
+          <ul className="divide-y">
+            {creators.map((c) => (
+              <li key={c.screen_name} className="flex items-center gap-3 py-2">
+                {c.avatar ? (
+                  <img
+                    src={c.avatar}
+                    alt=""
+                    className="size-9 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="size-9 shrink-0 rounded-full bg-secondary" />
+                )}
+                <div className="min-w-0 flex-1 text-[14px]">
+                  <p className="truncate font-semibold">
+                    {c.name || c.screen_name}{" "}
+                    <span className="font-normal text-muted-foreground">@{c.screen_name}</span>
+                  </p>
+                  <p className="text-[12px] text-muted-foreground">
+                    {c.removed
+                      ? "Removed"
+                      : c.unavailable
+                        ? "Account gone or suspended"
+                        : `${compact(c.followers)} followers · added`}
+                    {c.added_at ? ` ${new Date(c.added_at).toLocaleDateString()}` : ""}
+                  </p>
+                </div>
+                {c.removed ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => void run("admin_creator_restore", c.screen_name)}
+                  >
+                    Restore
+                  </Button>
+                ) : (
+                  <>
+                    <Button size="sm" variant="ghost" asChild>
+                      <Link to="/creator/$handle" params={{ handle: c.screen_name }}>
+                        Page
+                      </Link>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!!busy}
+                      onClick={() => void run("admin_creator_remove", c.screen_name)}
+                    >
+                      Remove
+                    </Button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
   );
 }
 

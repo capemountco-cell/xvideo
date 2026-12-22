@@ -379,3 +379,10 @@ alter table public.twitpic_creators enable row level security;
 --     url := 'https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/twitpic-api?action=tick',
 --     timeout_milliseconds := 60000)
 -- $$);
+
+-- Admin creator list (Creators tab): pinned = added by the admin (harvested daily), removed = taken off
+-- the site (no page, no videos, never stored again).
+alter table public.twitpic_creators
+  add column if not exists pinned boolean not null default false,
+  add column if not exists removed boolean not null default false,
+  add column if not exists added_at timestamptz;

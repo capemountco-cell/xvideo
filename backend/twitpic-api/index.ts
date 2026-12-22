@@ -837,11 +837,34 @@ async function enrich(tweets: unknown[], deadline = Date.now() + 60_000): Promis
   return out;
 }
 
+// ---------- removed creators ----------
+
+/** Creators the admin removed (lower case), read from twitpic_creators at most once a minute. */
+let removedByAdmin = { at: 0, set: new Set<string>() };
+
+async function loadRemoved(): Promise<void> {
+  if (Date.now() - removedByAdmin.at < 60_000) return;
+  removedByAdmin.at = Date.now();
+  const r = await db("twitpic_creators?removed=is.true&select=handle&limit=10000");
+  if (r.ok) {
+    const rows = (await r.json()) as { handle: string }[];
+    removedByAdmin = { at: Date.now(), set: new Set(rows.map((x) => x.handle)) };
+  }
+}
+
+/**
+ * An account off the site: removed after a copyright notice (REMOVED_HANDLES), or by the admin.
+ * Either way it has no page, none of its videos show anywhere and none are stored again.
+ */
+function isRemoved(handle: string | null | undefined): boolean {
+  return isRemovedHandle(handle) || (!!handle && removedByAdmin.set.has(handle.toLowerCase()));
+}
+
 // ---------- cache ----------
 
 /** Saves videos. `sensitive` marks them as X-sensitive (they came from a "-filter:safe" search). */
 async function upsertVideos(all: Video[], sensitive = false): Promise<void> {
-  const videos = all.filter((v) => !isRemovedHandle(v.author.handle));
+  const videos = all.filter((v) => !isRemoved(v.author.handle));
   if (!videos.length) return;
   const now = new Date().toISOString();
   const r = await db("twitpic_videos?on_conflict=tweet_id", {
@@ -947,7 +970,7 @@ async function loadRows(query: string): Promise<Video[]> {
   const r = await db(`twitpic_videos?${query}&hidden=is.false`);
   if (!r.ok) throw new Error(`db ${r.status}`);
   // Accounts removed after a copyright notice never leave the database either.
-  const rows = ((await r.json()) as Row[]).filter((x) => !isRemovedHandle(x.author_handle));
+  const rows = ((await r.json()) as Row[]).filter((x) => !isRemoved(x.author_handle));
   hashLater(rows.filter((x) => needsPosterHash(x.poster_hash)).map((x) => x.tweet_id));
   return rows.map(fromRow);
 }
@@ -3432,6 +3455,28 @@ async function admin(req: Request, action: string): Promise<Response> {
       await db("twitpic_admin_sessions?token_hash=neq.x", { method: "DELETE" });
       return json({ token: await startSession() });
     }
+    case "admin_creators":
+      return json({ creators: await adminCreators() });
+    case "admin_creator_add":
+      return await addCreator(body["handle"]);
+    case "admin_creator_remove":
+    case "admin_creator_restore": {
+      const raw = typeof body["handle"] === "string" ? body["handle"].trim().replace(/^@/, "") : "";
+      const handle = seoHandle(raw);
+      if (!handle) return json({ error: "That isn't an X handle" }, 400);
+      const removed = action === "admin_creator_remove";
+      await setCreator(
+        handle,
+        removed
+          ? { removed: true, pinned: false, added_at: new Date().toISOString() }
+          : { removed: false },
+      );
+      if (removed) removedByAdmin.set.add(handle.toLowerCase());
+      else removedByAdmin.set.delete(handle.toLowerCase());
+      memo.delete(`seo|creator|${handle.toLowerCase()}`);
+      memo.delete("seo|sitemap");
+      return json({ creators: await adminCreators() });
+    }
     case "admin_grant": {
       const device = typeof body["device"] === "string" ? body["device"].trim().toLowerCase() : "";
       const coins = Math.round(Number(body["coins"]));
@@ -3490,7 +3535,7 @@ async function seo(p: URLSearchParams): Promise<Response> {
   if (kind === "creator") {
     const handle = seoHandle(p.get("handle") ?? "");
     if (!handle) return json({ error: "Bad handle" }, 400);
-    if (isRemovedHandle(handle)) return json({ error: "Removed" }, 404);
+    if (isRemoved(handle)) return json({ error: "Removed" }, 404);
     const videos = await cached(
       `seo|creator|${handle.toLowerCase()}`,
       SEO_FRESH_MS,
@@ -3588,7 +3633,7 @@ async function seoSitemap() {
   // an account removed after a copyright notice has no pages at all (its videos answer 404).
   const ok = rows.filter(
     (r) =>
-      !isRemovedHandle(r.author_handle) &&
+      !isRemoved(r.author_handle) &&
       (r.adult_score ?? 0) < SUGGESTIVE_SCORE &&
       !(r.visual_tags ?? []).some((t) => SEO_BLOCKED_TAGS.has(t)),
   );
@@ -3857,6 +3902,101 @@ type CreatorRow = {
   refreshed_at: string;
 };
 
+/** Creators the admin added: always harvested daily and their profiles kept fresh. */
+async function pinnedCreators(): Promise<string[]> {
+  const r = await db(
+    "twitpic_creators?pinned=is.true&removed=is.false&select=screen_name&limit=2000",
+  );
+  if (!r.ok) return [];
+  return ((await r.json()) as { screen_name: string }[]).map((x) => x.screen_name);
+}
+
+/** Sets fields on a creator's row, creating it (spelled `screenName`) if there is none. */
+async function setCreator(
+  handle: string,
+  fields: Record<string, unknown>,
+  screenName = handle,
+): Promise<void> {
+  const key = encodeURIComponent(handle.toLowerCase());
+  const r = await db(`twitpic_creators?handle=eq.${key}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(fields),
+  });
+  if (r.ok && ((await r.json()) as unknown[]).length) return;
+  const ins = await db("twitpic_creators", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      handle: handle.toLowerCase(),
+      screen_name: screenName,
+      // Not read yet: the next profile step reads it.
+      refreshed_at: "1970-01-01T00:00:00Z",
+      ...fields,
+    }),
+  });
+  if (!ins.ok) throw new Error(`creator ${ins.status}`);
+}
+
+/** The admin's creator list: added and removed creators, newest first. */
+async function adminCreators(): Promise<unknown[]> {
+  const r = await db(
+    "twitpic_creators?or=(pinned.is.true,removed.is.true)" +
+      "&select=screen_name,name,followers,avatar,pinned,removed,unavailable,added_at" +
+      "&order=added_at.desc.nullslast&limit=500",
+  );
+  if (!r.ok) throw new Error(`creators ${r.status}`);
+  return await r.json();
+}
+
+/**
+ * Adds a creator by X handle: checks the account exists, stores its profile, reads its newest
+ * posts now (their videos show at once) and keeps it in the daily harvest from then on.
+ */
+async function addCreator(raw: unknown): Promise<Response> {
+  const handle = seoHandle(typeof raw === "string" ? raw.trim().replace(/^@/, "") : "");
+  if (!handle) return json({ error: "That isn't an X handle" }, 400);
+  if (isRemovedHandle(handle)) {
+    return json({ error: "That account was removed after a copyright notice" }, 400);
+  }
+  if (!API_KEY) return json({ error: "No GetXAPI key" }, 500);
+  const deadline = Date.now() + 25_000;
+  const info = await twitterGet("/twitter/user/info", { userName: handle }, deadline);
+  if (info) await addCredits(CALL_CREDITS);
+  const p = parseUserInfo(info, handle);
+  if (!p) return json({ error: `No X account @${handle} (or it is suspended)` }, 404);
+  const now = new Date().toISOString();
+  await setCreator(
+    p.handle,
+    {
+      screen_name: p.handle,
+      name: p.name,
+      bio: p.bio,
+      avatar: p.avatar,
+      banner: p.banner,
+      website: p.website,
+      followers: p.followers,
+      verified: p.verified,
+      unavailable: false,
+      refreshed_at: now,
+      pinned: true,
+      removed: false,
+      added_at: now,
+    },
+    p.handle,
+  );
+  removedByAdmin.set.delete(p.handle.toLowerCase());
+  let videos: Video[] = [];
+  const body = await twitterGet("/twitter/user/tweets", { userName: p.handle }, deadline);
+  if (body) {
+    await addCredits(CALL_CREDITS);
+    videos = parseSearchPage({ tweets: Array.isArray(body?.tweets) ? body.tweets : [] }).videos;
+    if (videos.length) await upsertVideos(videos, false);
+  }
+  memo.delete(`seo|creator|${p.handle.toLowerCase()}`);
+  return json({ creator: p, videos: videos.length });
+}
+
 /** A creator's stored profile, or null (not read yet, or the account is gone). */
 async function creatorProfile(handle: string): Promise<CreatorProfile | null> {
   const r = await db(
@@ -3930,7 +4070,8 @@ async function profileStep(): Promise<void> {
     }
     const stale = Date.now() - PROFILE_REFRESH_DAYS * 86_400_000;
     // Never read first, then the oldest; the sitemap lists creators with the most videos first.
-    const due = map.creators
+    const due = [...new Set([...(await pinnedCreators()), ...map.creators])]
+      .filter((h) => !isRemoved(h))
       .filter((h) => (seen.get(h.toLowerCase()) ?? 0) < stale)
       .sort((a, b) => (seen.get(a.toLowerCase()) ?? 0) - (seen.get(b.toLowerCase()) ?? 0))
       .slice(0, PROFILES_PER_STEP);
@@ -3995,7 +4136,10 @@ async function harvestList(): Promise<string[]> {
     ...(xTrends?.tweet_ids ?? []),
     ...readTrends(google).map((t) => t.q),
   ];
-  return harvestPlan(terms, map?.creators ?? [], HARVEST_ACCOUNTS);
+  const handles = [...(await pinnedCreators()), ...(map?.creators ?? [])].filter(
+    (h) => !isRemoved(h),
+  );
+  return harvestPlan(terms, handles, HARVEST_ACCOUNTS);
 }
 
 /**
@@ -4259,7 +4403,7 @@ async function video(p: URLSearchParams): Promise<Response> {
       signal: AbortSignal.timeout(8000),
     });
     const v = r.ok ? fxStatusToVideo(await r.json()) : null;
-    if (!v || v.id !== id || isRemovedHandle(v.author.handle)) {
+    if (!v || v.id !== id || isRemoved(v.author.handle)) {
       return json({ error: "Not found" }, 404);
     }
     await upsertVideos([v], v.sensitive);
@@ -4297,6 +4441,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   const p = new URL(req.url).searchParams;
   const action = p.get("action") ?? "feed";
+  await loadRemoved().catch(() => {});
   if (req.method === "POST") {
     try {
       switch (action) {
@@ -4330,6 +4475,10 @@ Deno.serve(async (req) => {
         case "admin_limits":
         case "admin_refresh":
         case "admin_grant":
+        case "admin_creators":
+        case "admin_creator_add":
+        case "admin_creator_remove":
+        case "admin_creator_restore":
           return await admin(req, action);
         default:
           return json({ error: "Unknown action" }, 400);

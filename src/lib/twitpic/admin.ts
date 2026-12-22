@@ -115,6 +115,18 @@ export type AdminStats = {
   stripeMode: "live" | "test" | null;
 };
 
+/** A creator the admin added or removed (Creators tab). */
+export type AdminCreator = {
+  screen_name: string;
+  name: string;
+  followers: number;
+  avatar: string | null;
+  pinned: boolean;
+  removed: boolean;
+  unavailable: boolean;
+  added_at: string | null;
+};
+
 export class AdminError extends Error {
   constructor(
     message: string,
