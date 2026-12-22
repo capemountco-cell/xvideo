@@ -141,6 +141,8 @@ import {
   STARS,
   STAR_HANDLES,
   STAR_MIN_VIDEOS,
+  CREATOR_MIN_VIDEOS,
+  TREND_MIN_VIDEOS,
   pickStarAccount,
   starBySlug,
   type Star,
@@ -3527,11 +3529,12 @@ async function seoSitemap() {
     author_handle: string;
     adult_score: number | null;
     visual_tags: string[] | null;
+    poster_hash: string | null;
   };
   const rows: Slim[] = [];
   for (let offset = 0; offset < 10_000; offset += 1000) {
     const r = await db(
-      `twitpic_videos?select=tweet_id,tweeted_at,author_handle,adult_score,visual_tags&${SEO_WHERE}` +
+      `twitpic_videos?select=tweet_id,tweeted_at,author_handle,adult_score,visual_tags,poster_hash&${SEO_WHERE}` +
         `&order=like_count.desc&limit=1000&offset=${offset}`,
     );
     if (!r.ok) break;
@@ -3547,6 +3550,15 @@ async function seoSitemap() {
       (r.adult_score ?? 0) < SUGGESTIVE_SCORE &&
       !(r.visual_tags ?? []).some((t) => SEO_BLOCKED_TAGS.has(t)),
   );
+  // A clip re-uploaded by other accounts is listed once, as its most liked copy (rows are most
+  // liked first): near-identical pages are what Google leaves out, and they cost crawl time.
+  const seenClip = new Set<string>();
+  const unique = ok.filter((r) => {
+    if (!r.poster_hash) return true;
+    if (seenClip.has(r.poster_hash)) return false;
+    seenClip.add(r.poster_hash);
+    return true;
+  });
   const perCreator = new Map<string, number>();
   const perTag = new Map<string, number>();
   for (const r of ok) {
@@ -3554,9 +3566,10 @@ async function seoSitemap() {
     for (const t of splitTags(r.visual_tags).tags) perTag.set(t, (perTag.get(t) ?? 0) + 1);
   }
   return {
-    videos: ok.map((r) => ({ id: r.tweet_id, at: new Date(r.tweeted_at).toISOString() })),
+    videos: unique.map((r) => ({ id: r.tweet_id, at: new Date(r.tweeted_at).toISOString() })),
+    // Counted over every copy: the creator page lists all of its own indexable videos.
     creators: [...perCreator.entries()]
-      .filter(([h, n]) => n >= 2 && seoHandle(h))
+      .filter(([h, n]) => n >= CREATOR_MIN_VIDEOS && seoHandle(h))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 2000)
       .map(([h]) => h),
@@ -3638,8 +3651,6 @@ const GT_REFRESH_MIN = 180;
 /** How many of the day's trends get an X search (each costs a search's credits). */
 const GT_SEARCH_TOP = 20;
 const GT_ARCHIVE_MAX = 1500;
-/** A trend's page is worth listing once it has this many videos. */
-const TREND_MIN_VIDEOS = 3;
 const trendKey = (slug: string) => `gtrend:${slug}`;
 
 function readTrends(f: Fetch | null): SearchTrend[] {
@@ -3738,13 +3749,27 @@ async function trendsWithVideos(): Promise<(SearchTrend & { videos: number })[]>
   const r = await db(
     "twitpic_fetches?select=fetch_key,tweet_ids&fetch_key=like.gtrend:*&limit=5000",
   );
-  const counts = new Map<string, number>();
+  const lists = new Map<string, string[]>();
   if (r.ok) {
     for (const f of (await r.json()) as { fetch_key: string; tweet_ids: string[] }[]) {
-      counts.set(f.fetch_key.slice("gtrend:".length), f.tweet_ids.length);
+      lists.set(f.fetch_key.slice("gtrend:".length), f.tweet_ids);
     }
   }
-  return archive.map((t) => ({ ...t, videos: counts.get(t.slug) ?? 0 }));
+  // Counted as the trend page counts them (search-safe videos only), so the sitemap never lists a
+  // trend whose page then says noindex.
+  const all = [...new Set([...lists.values()].flat())];
+  const safe = new Set<string>();
+  for (let i = 0; i < all.length; i += 200) {
+    const chunk = all.slice(i, i + 200);
+    const rows = await loadRows(
+      `select=*&tweet_id=in.(${chunk.map((id) => `"${id}"`).join(",")})`,
+    ).catch(() => [] as Video[]);
+    for (const v of rows) if (seoSafe(v)) safe.add(v.id);
+  }
+  return archive.map((t) => ({
+    ...t,
+    videos: (lists.get(t.slug) ?? []).filter((id) => safe.has(id)).length,
+  }));
 }
 
 /** The trends list page: today's trends, then the past ones that found videos. */
