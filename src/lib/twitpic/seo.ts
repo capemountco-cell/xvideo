@@ -20,6 +20,23 @@ import type { Star } from "../../../backend/twitpic-api/parse.ts";
 /** The one address search engines should list; every other host points (or redirects) here. */
 export const SITE = "https://xvideo.it.com";
 
+/** The name search engines should show for the site (instead of the domain's registrar). */
+export const SITE_NAME = "xvideo";
+
+/**
+ * schema.org WebSite for the home page. Google takes the site name in its results from this
+ * (name, then alternateName), so it shows "xvideo" rather than the it.com registrar's name.
+ */
+export function webSite() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    name: SITE_NAME,
+    alternateName: ["XVideo", "xvideo.it.com"],
+    url: `${SITE}/`,
+  };
+}
+
 /** The canonical link for a path on SITE. */
 export function canonical(path: string) {
   return { rel: "canonical", href: `${SITE}${path}` };

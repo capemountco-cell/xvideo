@@ -15,7 +15,7 @@ import { SortMenu } from "@/components/twitpic/SortMenu";
 import { contentKey, updateSettings, useSettings } from "@/lib/twitpic/settings";
 import { RANGE_OPTIONS, isTall, type FeedPage, type Range, type Sort } from "@/lib/twitpic/types";
 import { Explore } from "@/components/twitpic/SeoPage";
-import { canonical } from "@/lib/twitpic/seo";
+import { canonical, jsonLd, webSite } from "@/lib/twitpic/seo";
 import { parseRange, parseSort } from "../../backend/twitpic-api/parse.ts";
 
 /** A saved ranking older than this is not shown while the live one loads. */
@@ -49,6 +49,8 @@ export const Route = createFileRoute("/")({
     ],
     // ?range= and ?sort= views are the same page to search engines.
     links: [canonical("/")],
+    // Tells Google the site's name ("xvideo"); without it Google shows the registrar, it.com Domains.
+    scripts: [jsonLd(webSite())],
   }),
   component: Ranking,
 });
