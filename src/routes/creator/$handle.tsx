@@ -27,12 +27,16 @@ export const Route = createFileRoute("/creator/$handle")({
     // Taken off the site after a copyright notice: gone for good, not just empty.
     if (!handle || isRemovedHandle(handle)) throw notFound();
     let data: CreatorPageData = { videos: [], profile: null, related: [], topics: [] };
+    let found: CreatorPageData | null = data;
     try {
-      data = await fetchCreator(handle);
+      found = await fetchCreator(handle);
+      if (found) data = found;
     } catch {
       // Renders with its links even when the list can't be read, as a 503 for search engines.
       markUpstreamDown();
     }
+    // Taken off the site by the admin.
+    if (!found) throw notFound();
     return { handle, ...data };
   },
   head: ({ loaderData }) => {

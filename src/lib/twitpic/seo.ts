@@ -194,13 +194,17 @@ export type CreatorPageData = {
   topics: string[];
 };
 
-/** A creator page's videos, X profile, related creators and topic slugs. */
-export async function fetchCreator(handle: string): Promise<CreatorPageData> {
+/** A creator page's videos, X profile, related creators and topic slugs; null if removed. */
+export async function fetchCreator(handle: string): Promise<CreatorPageData | null> {
   const u = new URL(API_BASE);
   u.searchParams.set("action", "seo");
   u.searchParams.set("kind", "creator");
   u.searchParams.set("handle", handle);
-  const d = await getJSON<Partial<CreatorPageData>>(u.toString());
+  const res = await fetch(u.toString(), { signal: AbortSignal.timeout(8000) });
+  // 404: the creator was taken off the site.
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const d = (await res.json()) as Partial<CreatorPageData>;
   return {
     videos: d.videos ?? [],
     profile: d.profile ?? null,
