@@ -21,12 +21,15 @@ export function SeoPage({
   videos,
   empty,
   children,
+  after,
 }: {
   heading: string;
   blurb: string;
   videos: Video[];
   empty: string;
   children?: ReactNode;
+  /** Shown under the videos (related pages, more links). */
+  after?: ReactNode;
 }) {
   return (
     <AppShell>
@@ -49,6 +52,7 @@ export function SeoPage({
             {empty}
           </p>
         )}
+        {after}
         <Explore />
       </main>
     </AppShell>

@@ -16,6 +16,8 @@ export {
   isRemovedHandle,
 } from "../../../backend/twitpic-api/parse.ts";
 export type { SeoTopic };
+export type { CreatorProfile } from "../../../backend/twitpic-api/parse.ts";
+import type { CreatorProfile } from "../../../backend/twitpic-api/parse.ts";
 export type { Star } from "../../../backend/twitpic-api/parse.ts";
 import type { Star } from "../../../backend/twitpic-api/parse.ts";
 
@@ -185,12 +187,43 @@ export async function fetchTopicVideos(slug: string): Promise<Video[]> {
   return (await getJSON<{ videos: Video[] }>(u.toString())).videos ?? [];
 }
 
-export async function fetchCreatorVideos(handle: string): Promise<Video[]> {
+export type CreatorPageData = {
+  videos: Video[];
+  profile: CreatorProfile | null;
+  related: { handle: string; name: string }[];
+  topics: string[];
+};
+
+/** A creator page's videos, X profile, related creators and topic slugs. */
+export async function fetchCreator(handle: string): Promise<CreatorPageData> {
   const u = new URL(API_BASE);
   u.searchParams.set("action", "seo");
   u.searchParams.set("kind", "creator");
   u.searchParams.set("handle", handle);
-  return (await getJSON<{ videos: Video[] }>(u.toString())).videos ?? [];
+  const d = await getJSON<Partial<CreatorPageData>>(u.toString());
+  return {
+    videos: d.videos ?? [],
+    profile: d.profile ?? null,
+    related: d.related ?? [],
+    topics: d.topics ?? [],
+  };
+}
+
+/** schema.org ProfilePage for a creator page: who the page is about, from their X profile. */
+export function profilePage(path: string, handle: string, profile: CreatorProfile | null) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "ProfilePage",
+    url: `${SITE}${path}`,
+    mainEntity: {
+      "@type": "Person",
+      name: profile?.name || `@${handle}`,
+      alternateName: `@${handle}`,
+      ...(profile?.bio ? { description: profile.bio } : {}),
+      ...(profile?.avatar ? { image: profile.avatar } : {}),
+      sameAs: [`https://x.com/${handle}`, ...(profile?.website ? [profile.website] : [])],
+    },
+  };
 }
 
 export type SitemapData = {
