@@ -15,8 +15,8 @@ const TABS = [
 const DESKTOP_NAV = [...TABS, { to: "/search", label: "Search", icon: SearchIcon }] as const;
 
 /**
- * The site's main sections, in the header (wide screens) and the footer (every page). A plain,
- * consistent menu on every page is what Google reads to pick the sitelinks under xvideo's result.
+ * The site's main sections, linked from the footer of every page. A plain, consistent menu on every
+ * page is what Google reads to pick the sitelinks under xvideo's result.
  */
 const SECTIONS = [
   {
@@ -79,17 +79,6 @@ export function AppShell({
               <Logo className="max-md:h-[22px]" />
             </Link>
             <div className="ml-auto flex items-center justify-end gap-2 md:col-start-3">
-              <nav aria-label="Sections" className="hidden items-center lg:flex">
-                {SECTIONS.filter((s) => s.label !== "Trending searches").map(({ link, label }) => (
-                  <Link
-                    key={label}
-                    {...link}
-                    className="flex min-h-11 items-center whitespace-nowrap rounded-xl px-3 text-[15px] font-semibold text-muted-foreground transition-colors hover:bg-surface hover:text-foreground data-[status=active]:text-foreground"
-                  >
-                    {label}
-                  </Link>
-                ))}
-              </nav>
               <CoinButton />
               {headerLeft && <div className="flex items-center gap-2">{headerLeft}</div>}
             </div>
