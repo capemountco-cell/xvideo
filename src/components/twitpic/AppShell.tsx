@@ -25,7 +25,7 @@ const SECTIONS = [
   },
   { link: linkOptions({ to: "/trends" }), label: "Trending searches" },
   { link: linkOptions({ to: "/stars" }), label: "Performers" },
-  { link: linkOptions({ to: "/articles" }), label: "Weekly top 10" },
+  { link: linkOptions({ to: "/articles" }), label: "Top 10" },
 ];
 
 const FOOTER_LINKS = [
