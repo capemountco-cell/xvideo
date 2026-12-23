@@ -84,7 +84,7 @@ function WeekPage() {
       <main className="mx-auto max-w-3xl px-4 pb-32 pt-6">
         <article>
           <p className="text-[13px] font-semibold uppercase tracking-wide text-primary">
-            Weekly top 10 · {weekLabel(start)}
+            Top 10 · {weekLabel(start)}
           </p>
           <h1 className="mt-1 text-[28px] font-extrabold leading-tight tracking-tight md:text-[36px]">
             {live
