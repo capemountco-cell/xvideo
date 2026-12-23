@@ -131,7 +131,7 @@ export function Explore() {
             to="/articles"
             className="inline-flex min-h-10 items-center rounded-full bg-surface px-4 text-[14px] font-semibold hover:bg-secondary"
           >
-            Weekly top 10
+            Top 10
           </Link>
         </li>
         {(Object.keys(TRENDING) as TrendingPeriod[]).map((p) => (
