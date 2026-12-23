@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, linkOptions, useNavigate } from "@tanstack/react-router";
 import { CircleX } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AgeGate } from "./AgeGate";
@@ -13,6 +13,31 @@ const TABS = [
 ] as const;
 
 const DESKTOP_NAV = [...TABS, { to: "/search", label: "Search", icon: SearchIcon }] as const;
+
+/**
+ * The site's main sections, in the header (wide screens) and the footer (every page). A plain,
+ * consistent menu on every page is what Google reads to pick the sitelinks under xvideo's result.
+ */
+const SECTIONS = [
+  {
+    link: linkOptions({ to: "/trending/$period", params: { period: "today" } }),
+    label: "Trending",
+  },
+  { link: linkOptions({ to: "/trends" }), label: "Trending searches" },
+  { link: linkOptions({ to: "/stars" }), label: "Performers" },
+  { link: linkOptions({ to: "/articles" }), label: "Weekly top 10" },
+];
+
+const FOOTER_LINKS = [
+  { link: linkOptions({ to: "/" }), label: "Top videos" },
+  { link: linkOptions({ to: "/feed" }), label: "For You" },
+  ...SECTIONS,
+  {
+    link: linkOptions({ to: "/trending/$period", params: { period: "this-week" } }),
+    label: "Viral this week",
+  },
+  { link: linkOptions({ to: "/search" }), label: "Search X videos" },
+];
 
 export function AppShell({
   children,
@@ -39,7 +64,7 @@ export function AppShell({
                   key={to}
                   to={to}
                   activeOptions={{ exact: to === "/" }}
-                  className="group flex min-h-11 items-center gap-2 rounded-xl px-3 text-[15px] font-semibold text-muted-foreground transition-colors hover:bg-surface hover:text-foreground data-[status=active]:text-foreground"
+                  className="group flex min-h-11 items-center gap-2 whitespace-nowrap rounded-xl px-3 text-[15px] font-semibold text-muted-foreground transition-colors hover:bg-surface hover:text-foreground data-[status=active]:text-foreground"
                 >
                   <Icon className="size-5 group-data-[status=active]:text-primary" />
                   {label}
@@ -54,6 +79,17 @@ export function AppShell({
               <Logo className="max-md:h-[22px]" />
             </Link>
             <div className="ml-auto flex items-center justify-end gap-2 md:col-start-3">
+              <nav aria-label="Sections" className="hidden items-center lg:flex">
+                {SECTIONS.filter((s) => s.label !== "Trending searches").map(({ link, label }) => (
+                  <Link
+                    key={label}
+                    {...link}
+                    className="flex min-h-11 items-center whitespace-nowrap rounded-xl px-3 text-[15px] font-semibold text-muted-foreground transition-colors hover:bg-surface hover:text-foreground data-[status=active]:text-foreground"
+                  >
+                    {label}
+                  </Link>
+                ))}
+              </nav>
               <CoinButton />
               {headerLeft && <div className="flex items-center gap-2">{headerLeft}</div>}
             </div>
@@ -64,6 +100,7 @@ export function AppShell({
         className={bare ? "" : "pb-[calc(117px+max(0px,env(safe-area-inset-bottom)-8px))] md:pb-10"}
       >
         {children}
+        {!bare && <SiteFooter />}
       </main>
       <CoinsDialog />
       <AgeGate />
@@ -257,5 +294,24 @@ function TabLink({
         </span>
       )}
     </Link>
+  );
+}
+
+/** The same links to the main sections on every page, for people and for search engines. */
+function SiteFooter() {
+  return (
+    <footer className="mx-auto mt-12 max-w-6xl border-t border-line/60 px-4 pt-6 pb-4">
+      <nav aria-label="xvideo sections">
+        <ul className="flex flex-wrap gap-x-5 gap-y-2 text-[14px] font-semibold text-muted-foreground">
+          {FOOTER_LINKS.map(({ link, label }) => (
+            <li key={label}>
+              <Link {...link} className="inline-flex min-h-10 items-center hover:text-foreground">
+                {label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </footer>
   );
 }
