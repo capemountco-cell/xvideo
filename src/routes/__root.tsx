@@ -132,6 +132,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           "dataLayer.push({'gtm.start':new Date().getTime(),event:'gtm.js'});",
       },
       { src: `https://www.googletagmanager.com/gtm.js?id=${GTM_ID}`, async: true },
+      // Klout visitor analytics (no cookies; honours Do Not Track and Global Privacy Control).
+      {
+        src: "https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/klout-collect/rv.js",
+        defer: true,
+        "data-key": "rv_d6359e0de6bf227453b87b7b9ea8748b",
+      },
     ],
   }),
   shellComponent: RootShell,
